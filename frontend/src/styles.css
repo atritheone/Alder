@@ -3648,6 +3648,10 @@ button.library-add-button:hover {
   text-transform: none;
   text-align: left;
 }
+.alder-context-menu .context-menu-check {
+  display: inline-block;
+  width: 1.25em;
+}
 .alder-context-menu button + button {
   border-top: 1px solid #b7bec7;
 }

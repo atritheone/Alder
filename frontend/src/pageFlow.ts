@@ -17,6 +17,7 @@ import {
   restoreHyphenationLayoutChange,
 } from "./hyphenation";
 import { layoutExactLeading } from "./exactLeading";
+import { layoutJustification } from "./justificationLayout";
 import { flowEndnoteBank, type EndnoteBank } from "./sectionEndnotes";
 import { mirroredPageLayout } from "./mirroredMargins";
 import {
@@ -403,6 +404,7 @@ export function* paginatePageSteps(
       .join("\n");
     if (sheet.textContent !== css) sheet.textContent = css;
   }
+  layoutJustification(view, invalidate);
   layoutExactLeading(view, invalidate);
   layoutTabs(view, invalidate);
   let decorations = DecorationSet.empty;
@@ -1035,7 +1037,49 @@ export function* paginatePageSteps(
       const end = pos + node.nodeSize - 1;
       const element = nodeDOM(pos) as HTMLElement;
       const flow = getComputedStyle(element);
-      const paragraphTop = () => Math.min(y(pos + 1).top, ...wrappedImages.map(image => (image.getBoundingClientRect().top - rootTop()) / scale));
+      const composedStarts = element.hasAttribute("data-composed-justification")
+        ? [from, ...Array.from(element.querySelectorAll(".justification-break"),
+            (marker) => view.posAtDOM(marker, 0))]
+        : null;
+      const composedLine = (position: number) => {
+        let low = 0, high = composedStarts!.length - 1;
+        while (low < high) {
+          const mid = (low + high + 1) >>> 1;
+          if (composedStarts![mid] <= position) low = mid;
+          else high = mid - 1;
+        }
+        return low;
+      };
+      const lineRects = new Map<number, { top: number; bottom: number }>();
+      let measuredAt = writes;
+      const lineY = (position: number) => {
+        if (!composedStarts) return y(position);
+        if (measuredAt !== writes) {
+          lineRects.clear();
+          measuredAt = writes;
+        }
+        const index = composedLine(position);
+        const measured = lineRects.get(index);
+        if (measured) return measured;
+        // Tracking and glyph scaling can give consecutive runs slightly
+        // different caret heights. A composed line moves as a single unit.
+        const start = view.domAtPos(composedStarts[index], 1);
+        const finish = view.domAtPos(
+          composedStarts[index + 1] === undefined ? end : composedStarts[index + 1] - 1,
+          -1,
+        );
+        const range = document.createRange();
+        range.setStart(start.node, start.offset);
+        range.setEnd(finish.node, finish.offset);
+        const box = range.getBoundingClientRect();
+        const origin = rootTop();
+        const result = box.height
+          ? { top: (box.top - origin) / scale, bottom: (box.bottom - origin) / scale }
+          : y(position);
+        lineRects.set(index, result);
+        return result;
+      };
+      const paragraphTop = () => Math.min(lineY(pos + 1).top, ...wrappedImages.map(image => (image.getBoundingClientRect().top - rootTop()) / scale));
       if (flow.breakBefore === "page" && pos > starts[page])
         nextPage(pos + 1, paragraphTop());
       if (wrappedImages.length) {
@@ -1046,8 +1090,8 @@ export function* paginatePageSteps(
         if (bottom > bodyTop() + bodyHeight + .5 && bottom - top <= bodyHeight && top > bodyTop() + 1)
           nextPage(pos, top);
       }
-      const paragraphHeight = y(end).bottom - paragraphTop();
-      let keepBottom = y(end).bottom;
+      const paragraphHeight = lineY(end).bottom - paragraphTop();
+      let keepBottom = lineY(end).bottom;
       if (flow.breakAfter === "avoid") {
         const resolved = doc.resolve(pos);
         let nextPosition = pos + node.nodeSize;
@@ -1085,13 +1129,14 @@ export function* paginatePageSteps(
         pos > starts[page] &&
         ((flow.breakInside === "avoid" &&
           paragraphHeight <= bodyHeight &&
-          y(end).bottom > bodyTop() + bodyHeight) ||
+          lineY(end).bottom > bodyTop() + bodyHeight) ||
           (flow.breakAfter === "avoid" &&
             keepBottom - paragraphTop() <= bodyHeight &&
             keepBottom > bodyTop() + bodyHeight))
       )
         nextPage(pos + 1, paragraphTop());
       const lineStart = (position: number, lower: number) => {
+        if (composedStarts) return composedStarts[composedLine(position)];
         const top = y(position).top;
         let low = lower,
           high = position;
@@ -1105,47 +1150,48 @@ export function* paginatePageSteps(
       while (!stable && from <= end) {
         const limit = bodyTop() + bodyHeight;
         const forced = layout.pageMinimums?.find(item=>item.pos>=from&&item.pos<=end&&item.page>page);
-        if (y(end).bottom <= limit + 0.5 && !forced) break;
+        if (lineY(end).bottom <= limit + 0.5 && !forced) break;
         // Find the first visual line that no longer fits on this page.
         let lo = from,
           hi = end;
         while (lo < hi) {
           const mid = (lo + hi) >>> 1;
-          if (y(mid).bottom > limit + 0.5) hi = mid;
+          if (lineY(mid).bottom > limit + 0.5) hi = mid;
           else lo = mid + 1;
         }
+        if (composedStarts) lo = composedStarts[composedLine(lo)];
         const forcedLine = forced ? lineStart(forced.pos, from) : null;
-        const forcedBreak = forcedLine != null && (y(end).bottom<=limit+0.5 || forcedLine<=lo);
+        const forcedBreak = forcedLine != null && (lineY(end).bottom<=limit+0.5 || forcedLine<=lo);
         if (forcedBreak) lo=forcedLine!;
         // Keep at least two lines at either side of a split when possible.
         // Oversized paragraphs still split; the rules must never cause a loop.
         if (
           !forcedBreak && Number(flow.widows) > 1 &&
           lo > from &&
-          Math.abs(y(end).top - y(lo).top) < 0.5
+          Math.abs(lineY(end).top - lineY(lo).top) < 0.5
         )
           lo = lineStart(lo - 1, from);
         if (
           !forcedBreak && Number(flow.orphans) > 1 &&
           lo > from &&
-          Math.abs(y(lo - 1).top - y(from).top) < 0.5
+          Math.abs(lineY(lo - 1).top - lineY(from).top) < 0.5
         )
-          lo = from;
-        const top = y(lo).top;
+          lo = composedStarts ? composedStarts[composedLine(from)] : from;
+        const top = lineY(lo).top;
         // A single oversized line cannot fit on any page. Avoid endless reflow.
-        if (top >= bodyTop() - 0.5 && y(lo).bottom - top > bodyHeight) break;
-        if (!forcedBreak && lo === from && from <= starts[page] + 1) {
+        if (top >= bodyTop() - 0.5 && lineY(lo).bottom - top > bodyHeight) break;
+        if (!forcedBreak && lo <= from && from <= starts[page] + 1) {
           // A forced minimum cannot fit on a fresh page. Fall back to the
           // original first overflowing line, which guarantees progress.
           let low = from,
             high = end;
           while (low < high) {
             const mid = (low + high) >>> 1;
-            if (y(mid).bottom > limit + 0.5) high = mid;
+            if (lineY(mid).bottom > limit + 0.5) high = mid;
             else low = mid + 1;
           }
-          lo = low;
-          if (lo === from) break;
+          lo = composedStarts ? composedStarts[composedLine(low)] : low;
+          if (lo <= from) break;
         }
         if (lo > from && /[\uDC00-\uDFFF]/.test(doc.textBetween(lo, lo + 1)))
           lo--;
@@ -1153,7 +1199,7 @@ export function* paginatePageSteps(
         // An inline spacer at that point consumes the native first line and
         // loses hanging/first-line indentation (including bibliography tabs).
         if(lo===pos+1)nextPage(pos,paragraphTop());
-        else nextPage(lo, y(lo).top);
+        else nextPage(lo, lineY(lo).top);
         from = forcedBreak && page < forced!.page ? lo : lo + 1;
       }
       inlineImages = [];

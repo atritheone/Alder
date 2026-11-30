@@ -95,6 +95,12 @@ import {
 } from "./projectHistoryBridge";
 import { withinEditorEdit } from "./projectTimeline";
 import { documentJSON } from "./documentJSON";
+import { justificationLayout, layoutJustification } from "./justificationLayout";
+import {
+  isJustificationMode,
+  justificationModes,
+  type JustificationMode,
+} from "./justificationModes";
 import { validateReviewMoves } from "./trackedMoves";
 import {parseBlockMove} from './trackedBlockMoves';
 import {parseBlockChange} from './trackedBlockChanges';
@@ -355,6 +361,7 @@ const attrs = {
   ),
   tabStops: { default: null },
   align: { default: null },
+  justificationMode: { default: null },
   styleId: { default: null },
   fontFamily: { default: null },
   fontSize: { default: null },
@@ -419,6 +426,9 @@ const blockDOMAttrs = (dom: HTMLElement) => ({
   tabStops: parseTabStops(dom.getAttribute("data-tab-stops")),
   styleId: dom.getAttribute("data-style"),
   align: dom.style.textAlign || null,
+  justificationMode: isJustificationMode(dom.dataset.justificationMode)
+    ? dom.dataset.justificationMode
+    : null,
   fontFamily: dom.style.fontFamily || null,
   fontSize: points(dom.style.fontSize),
   lineHeight: /^\d+(?:\.\d+)?$/.test(dom.style.lineHeight)
@@ -470,6 +480,7 @@ const blockDOM = (attributes: Record<string, any>) => ({
   "data-tab-stops":
     attributes.tabStops == null ? null : JSON.stringify(attributes.tabStops),
   "data-style": attributes.styleId,
+  "data-justification-mode": attributes.justificationMode,
   "data-line-spacing-mode": attributes.lineSpacingMode,
   "data-line-spacing": attributes.lineSpacing,
   style:
@@ -832,6 +843,12 @@ export function parseEditorDocument(input: DocNode): {
       }
       if (node.attrs && !validHyphenation(node.attrs))
         throw new Error("Invalid paragraph language or hyphenation.");
+      if (
+        node.attrs?.justificationMode != null &&
+        (!["paragraph", "heading"].includes(node.type) ||
+          !isJustificationMode(node.attrs.justificationMode))
+      )
+        throw new Error("Invalid paragraph justification mode.");
       if(node.attrs?.suppressLineNumbers!=null&&typeof node.attrs.suppressLineNumbers!=='boolean')throw new Error('Invalid paragraph line-number setting.');
       if (node.attrs?.tabStops != null && !validTabStops(node.attrs.tabStops))
         throw new Error("Invalid paragraph tab stops.");
@@ -2529,6 +2546,10 @@ export default forwardRef<EditorHandle, Props>(function Editor(props, ref) {
       doc,
       plugins: [
         directTyping(),
+        justificationLayout(
+          () => latest.current.styles,
+          () => !blocked.current && !latest.current.rawMode,
+        ),
         discretionaryHyphens(
           () => ({
             styles: latest.current.styles || [],
@@ -3339,6 +3360,30 @@ export default forwardRef<EditorHandle, Props>(function Editor(props, ref) {
     refreshEditorDecorations(v);
   }, [props.readingRange, props.layoutVisible]);
   useLayoutEffect(() => {
+    const v = view.current;
+    if (!v || props.pageLayout || props.layoutVisible === false || props.rawMode)
+      return;
+    const observer = new ResizeObserver(() => layoutJustification(v));
+    const fontsChanged = () => layoutJustification(v, true);
+    observer.observe(v.dom);
+    layoutJustification(v);
+    document.fonts.addEventListener("loadingdone", fontsChanged);
+    return () => {
+      observer.disconnect();
+      document.fonts.removeEventListener("loadingdone", fontsChanged);
+    };
+  }, [
+    documentVersion,
+    props.document,
+    props.identity,
+    props.pageLayout,
+    props.layoutVisible,
+    props.rawMode,
+    props.fontFamily,
+    props.fontSize,
+    namedStyles.css,
+  ]);
+  useLayoutEffect(() => {
     const layout = props.pageLayout;
     const scroll = host.current?.closest<HTMLElement>(".editor-scroll");
     if (!layout || !scroll || props.layoutVisible === false) return;
@@ -3674,6 +3719,30 @@ export default forwardRef<EditorHandle, Props>(function Editor(props, ref) {
     const v = editableView();
     if (!v) return;
     command(setParagraph({ align: value }));
+  };
+  const justificationMenu = (event: {
+    clientX: number;
+    clientY: number;
+    preventDefault(): void;
+    currentTarget: HTMLButtonElement;
+  }) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    openContextMenu(
+      {
+        clientX: event.clientX || rect.left,
+        clientY: event.clientY || rect.bottom,
+        preventDefault: () => event.preventDefault(),
+      },
+      (Object.keys(justificationModes) as JustificationMode[]).map((mode) => ({
+        label: justificationModes[mode],
+        radioChecked: formatting?.paragraph.justificationMode === mode,
+        run: () => command(setParagraph({
+          align: "justify",
+          justificationMode: mode === "perceptual" ? null : mode,
+        })),
+      })),
+      { label: "Justification method" },
+    );
   };
   const table = (rows: number, columns: number) => {
     const v = editableView();
@@ -4292,10 +4361,26 @@ export default forwardRef<EditorHandle, Props>(function Editor(props, ref) {
             <button
               data-help-label="Justify"
               aria-label="Justify"
+              aria-haspopup="menu"
+              title="Justify. Right-click for justification methods."
               data-overflow
               aria-pressed={formatting?.align === "justify"}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => align("justify")}
+              onContextMenu={justificationMenu}
+              onKeyDown={(event) => {
+                if (
+                  event.key === "ContextMenu" ||
+                  (event.shiftKey && event.key === "F10")
+                ) {
+                  justificationMenu({
+                    currentTarget: event.currentTarget,
+                    clientX: 0,
+                    clientY: 0,
+                    preventDefault: () => event.preventDefault(),
+                  });
+                }
+              }}
             >
               <AlignJustify />
             </button>

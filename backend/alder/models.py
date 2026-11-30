@@ -17,6 +17,7 @@ MAX_PROJECT_BYTES = 40_000_000
 from .page_geometry import validate_page_settings
 from .page_numbering import validate_numbering
 
+JUSTIFICATION_MODES = ("perceptual", "wordSpacing", "tracking", "balancedWordSpacing")
 
 class ValidationError(ValueError):
     pass
@@ -258,6 +259,10 @@ def _validate_document(document: Any, *, _plain_fast=True) -> dict:
         from .hyphenation import validate_typography
         try:validate_typography(attrs)
         except ValueError as exc:raise ValidationError(str(exc)) from exc
+        if attrs.get('justificationMode') is not None and (
+            node['type'] not in ('paragraph', 'heading') or attrs['justificationMode'] not in JUSTIFICATION_MODES
+        ):
+            raise ValidationError("Invalid paragraph justification mode.")
         for key in ("keepWithNext", "keepTogether", "widowOrphan", "pageBreakBefore", "headingNumbered", "suppressLineNumbers"):
             if attrs.get(key) is not None and type(attrs[key]) is not bool:
                 raise ValidationError(f"{key} must be true, false or inherited.")

@@ -165,6 +165,16 @@ def test_html_sanitizes_attributes_and_preserves_semantics(publication):
     assert "Content-Security-Policy" in output
 
 
+def test_html_round_trip_preserves_justification_method(publication, tmp_path):
+    document = publication["clips"][1]["document"]
+    document["content"][0]["attrs"] = {"align": "justify", "justificationMode": "tracking"}
+    result = build_export(publication, "html", tmp_path)
+    reopened = import_document(Path(result["path"]))
+    paragraph = next(node for node in reopened["document"]["content"] if plain_text(node) == "Final words.")
+    assert paragraph["attrs"]["align"] == "justify"
+    assert paragraph["attrs"]["justificationMode"] == "tracking"
+
+
 def test_collected_images_embed_and_outside_paths_do_not(publication, tmp_path):
     from PIL import Image
     image = tmp_path / "sample.png"

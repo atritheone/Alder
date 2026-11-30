@@ -5,6 +5,7 @@ export type ContextAction = {
   label: string;
   run: () => void;
   disabled?: boolean;
+  radioChecked?: boolean;
 };
 type Request = {
   x: number;
@@ -249,13 +250,19 @@ export default function ContextMenus() {
         {request.items.map((item, index) => (
           <button
             key={index}
-            role="menuitem"
+            role={item.radioChecked === undefined ? "menuitem" : "menuitemradio"}
+            aria-checked={item.radioChecked}
             disabled={item.disabled}
             onClick={() => {
               close(true);
               item.run();
             }}
           >
+            {item.radioChecked !== undefined && (
+              <span className="context-menu-check" aria-hidden="true">
+                {item.radioChecked ? "✓" : ""}
+              </span>
+            )}
             {item.label}
           </button>
         ))}

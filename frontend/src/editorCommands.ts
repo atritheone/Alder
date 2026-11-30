@@ -37,6 +37,7 @@ export const paragraphProperties = [
   ...paragraphAppearanceKeys,
   "tabStops",
   "align",
+  "justificationMode",
   "lineHeight",
   "lineSpacing",
   "lineSpacingMode",
@@ -90,6 +91,7 @@ export function selectionFormatting(
     );
   const paragraph = (node: PMNode) => ({
     headingStart: node.attrs.headingStart as number | null,
+    justificationMode: "perceptual",
     ...defaults,
     ...(node.type.name === "heading"
       ? headingFormatting(node.attrs.level)

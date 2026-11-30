@@ -25,6 +25,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 from .page_geometry import page_geometry, html_page_metadata, read_html_page_metadata
 from .page_numbering import validate_numbering, format_page_number, section_numbering, read_docx_numbering
+from .models import JUSTIFICATION_MODES
 
 MAX_IMPORT_BYTES = 100 * 1024 * 1024
 DOCUMENT_FORMAT = json.loads(Path(__file__).with_name('document-format.json').read_text(encoding='utf-8'))
@@ -666,6 +667,8 @@ def _html_node(node, project, resources, warnings, epub=False):
     if kind=='list_item' and attrs.get('_listLabel') is not None:style+=';list-style-type:'+json.dumps(attrs['_listLabel'])
     if attrs.get('textLanguage'):extra+=' lang="'+html.escape(attrs['textLanguage'],quote=True)+'"'
     if attrs.get('textDirection') in ('ltr','rtl'):extra+=' dir="'+attrs['textDirection']+'"'
+    if kind in ('paragraph', 'heading') and attrs.get('justificationMode') in JUSTIFICATION_MODES:
+        extra += ' data-justification-mode="' + attrs['justificationMode'] + '"'
     if attrs.get('hyphenation') is not None:
         extra+=' data-hyphenation="'+str(attrs['hyphenation']).lower()+'"'
         style+=';hyphens:'+('auto' if attrs['hyphenation'] else 'manual')
@@ -2442,6 +2445,8 @@ def _import_html(content, warnings, assets, image_reader=None, link_reader=None,
             try: attrs['tabStops'] = validate_tab_stops(json.loads(element['data-tab-stops']))
             except (ValueError, TypeError): pass
         if css.get('text-align') in ('left', 'right', 'center', 'justify'): attrs['align'] = css['text-align']
+        if element.get('data-justification-mode') in JUSTIFICATION_MODES:
+            attrs['justificationMode'] = element['data-justification-mode']
         for prop, key, minimum, maximum in (('font-size', 'fontSize', 6, 72), ('margin-top', 'spaceBefore', 0, 144), ('margin-bottom', 'spaceAfter', 0, 144), ('margin-left', 'leftIndent', -1440, 1440), ('margin-right', 'rightIndent', -1440, 1440), ('text-indent', 'firstLineIndent', -1440, 1440)):
             match = re.fullmatch(r'(-?[\d.]+)(pt|px)', css.get(prop, ''))
             if match:

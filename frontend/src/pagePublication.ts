@@ -56,6 +56,7 @@ const paintProperties = [
   "letter-spacing",
   "word-spacing",
   "text-align",
+  "text-align-last",
   "text-indent",
   "text-transform",
   "text-decoration",
