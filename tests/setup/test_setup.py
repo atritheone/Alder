@@ -62,26 +62,31 @@ class SetupTests(unittest.TestCase):
             with self.assertRaises(SetupError):fetch({'name':'missing','sha256':'0'*64,'url':'https://invalid.example'},self.root,True)
             network.assert_not_called()
 
-    def test_expired_github_release_redirect_is_retried_with_hash_verification(self):
-        url = 'https://github.com/example/project/releases/download/v1/test.bin'
+    def test_stale_github_asset_redirects_are_retried_with_hash_verification(self):
         payload = b'original'
-        item = {'name': 'test.bin', 'url': url, 'sha256': hashlib.sha256(payload).hexdigest()}
-        for content in (payload, b'corrupt'):
-            with self.subTest(content=content):
-                cache = self.root / content.decode()
-                expired = HTTPError(url, 618, 'jwt:expired', {}, io.BytesIO())
-                response = io.BytesIO(content)
-                response.status = 200
-                with patch('urllib.request.urlopen', side_effect=[expired, response]) as network:
-                    if content == payload:
-                        self.assertEqual(fetch(item, cache).read_bytes(), payload)
-                    else:
-                        with self.assertRaisesRegex(SetupError, 'Download failed checksum'):
-                            fetch(item, cache)
-                original, retry = [call.args[0] for call in network.call_args_list]
-                self.assertEqual(original.full_url, url)
-                self.assertRegex(retry.full_url, r'\?alder-retry=\d+$')
-                self.assertEqual(original.headers, retry.headers)
+        cases = (
+            ('releases/download/v1', 'release-assets.githubusercontent.com', 618, 'jwt:expired'),
+            ('files/1234', 'objects.githubusercontent.com', 401, 'Unauthorized'),
+        )
+        for route, host, status, reason in cases:
+            url = f'https://github.com/example/project/{route}/test.bin'
+            item = {'name': 'test.bin', 'url': url, 'sha256': hashlib.sha256(payload).hexdigest()}
+            for content in (payload, b'corrupt'):
+                with self.subTest(route=route, content=content):
+                    cache = self.root / f'{status}-{content.decode()}'
+                    expired = HTTPError(f'https://{host}/test.bin', status, reason, {}, io.BytesIO())
+                    response = io.BytesIO(content)
+                    response.status = 200
+                    with patch('urllib.request.urlopen', side_effect=[expired, response]) as network:
+                        if content == payload:
+                            self.assertEqual(fetch(item, cache).read_bytes(), payload)
+                        else:
+                            with self.assertRaisesRegex(SetupError, 'Download failed checksum'):
+                                fetch(item, cache)
+                    original, retry = [call.args[0] for call in network.call_args_list]
+                    self.assertEqual(original.full_url, url)
+                    self.assertRegex(retry.full_url, r'\?alder-retry=\d+$')
+                    self.assertEqual(original.headers, retry.headers)
 
     def test_tar_traversal_is_rejected_before_strip(self):
         archive=self.root/'bad.tar'

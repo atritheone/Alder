@@ -19,14 +19,20 @@ def _open_download(url, headers):
     try:
         return urllib.request.urlopen(request, timeout=90)
     except urllib.error.HTTPError as error:
-        release = urllib.parse.urlsplit(url)
-        if (error.code != 618 or error.reason != 'jwt:expired'
-                or release.netloc != 'github.com' or '/releases/download/' not in release.path):
+        source = urllib.parse.urlsplit(url)
+        if source.netloc != 'github.com':
+            raise
+        route = source.path.split('/')[3:]
+        expired_release = (route[:2] == ['releases', 'download']
+                           and error.code == 618 and error.reason == 'jwt:expired')
+        rejected_attachment = (route[:1] == ['files'] and error.code == 401
+                               and urllib.parse.urlsplit(error.url).netloc == 'objects.githubusercontent.com')
+        if not (expired_release or rejected_attachment):
             raise
         # Request a fresh signed redirect when a cache serves an expired one.
         error.close()
-        query = '&'.join(filter(None, (release.query, f'alder-retry={time.time_ns()}')))
-        fresh = release._replace(query=query).geturl()
+        query = '&'.join(filter(None, (source.query, f'alder-retry={time.time_ns()}')))
+        fresh = source._replace(query=query).geturl()
         return urllib.request.urlopen(urllib.request.Request(fresh, headers=headers), timeout=90)
 
 
