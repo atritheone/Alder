@@ -1,5 +1,6 @@
 import { _electron as electron, expect } from "@playwright/test";
 import { build } from "esbuild";
+import { closeTestDesktop } from "./close-test-desktop.mjs";
 import { desktopExecutable } from "./desktop-paths.mjs";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,6 +10,8 @@ fs.mkdirSync(directory, { recursive: true });
 const profile = fs.mkdtempSync(
   path.join(os.tmpdir(), "alder-table-pagination-"),
 );
+const data = path.join(profile, "data");
+fs.mkdirSync(data);
 await build({
   entryPoints: ["scripts/layout-prototype.tsx"],
   bundle: true,
@@ -22,16 +25,14 @@ let app, page;
 try {
   app = await electron.launch({
     executablePath: desktopExecutable(),
+    chromiumSandbox: true,
     args: [".", "--headless-test", `--user-data-dir=${profile}/profile`],
-    env: { ...process.env, ALDER_DATA_DIR: `${profile}/data` },
+    env: { ...process.env, ALDER_DATA_DIR: data },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(5000);
   await app.evaluate(({ BrowserWindow }) => {
-    const w = BrowserWindow.getAllWindows()[0];
-    w.setSize(1440, 1000);
-    w.show();
-    w.focus();
+    BrowserWindow.getAllWindows()[0].setSize(1440, 1000);
   });
   await expect(
     page.getByRole("button", { name: "New", exact: true }),
@@ -301,9 +302,9 @@ try {
     .catch(() => {});
   throw error;
 } finally {
+  await closeTestDesktop(app, data);
   fs.writeFileSync(
     path.join(directory, "report.json"),
     JSON.stringify(report, null, 2),
   );
-  await app?.close();
 }

@@ -3,17 +3,21 @@ import { _electron as electron, expect } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { closeTestDesktop } from "../close-test-desktop.mjs";
 import { desktopExecutable } from "../desktop-paths.mjs";
 const profile = fs.mkdtempSync(
   path.join(os.tmpdir(), "alder-operation-lifecycle-"),
 );
-const env = { ...process.env, ALDER_DATA_DIR: path.join(profile, "data") };
+const data = path.join(profile, "data");
+fs.mkdirSync(data);
+const env = { ...process.env, ALDER_DATA_DIR: data };
 for (const key of ["PYTHONHOME", "PYTHONPATH", "ELECTRON_RUN_AS_NODE"])
   delete env[key];
 let app;
 try {
   app = await electron.launch({
     executablePath: desktopExecutable(),
+    chromiumSandbox: true,
     args: [".", "--headless-test", `--user-data-dir=${profile}/chromium`],
     env,
     timeout: 60000,
@@ -165,12 +169,5 @@ try {
   console.error(error);
   throw error;
 } finally {
-  const timeout = setTimeout(() => {
-    void app?.evaluate(({ app }) => app.exit(1)).catch(() => {});
-  }, 10000);
-  try {
-    await app?.close();
-  } finally {
-    clearTimeout(timeout);
-  }
+  await closeTestDesktop(app, data);
 }

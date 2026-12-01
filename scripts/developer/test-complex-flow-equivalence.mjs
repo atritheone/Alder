@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { closeTestDesktop } from "../close-test-desktop.mjs";
 import { desktopExecutable } from "../desktop-paths.mjs";
 const directory = fs.mkdtempSync(
   path.join(os.tmpdir(), "alder-flow-equivalence-"),
@@ -173,7 +174,6 @@ const fixtures = [
   },
 ];
 const report = { status: "running", checks: [] };
-let app;
 try {
   const compiled = {
     baseline: await compile(true),
@@ -183,89 +183,95 @@ try {
     let expected;
     for (const label of ["baseline", "candidate"]) {
       const profile = path.join(directory, fixture.name + "-" + label);
-      app = await electron.launch({
-        executablePath: desktopExecutable(),
-        args: [".", "--headless-test", `--user-data-dir=${profile}/profile`],
-        env: { ...process.env, ALDER_DATA_DIR: profile + "/data" },
-      });
-      console.log(fixture.name, label);
-      const page = await app.firstWindow();
-      page.on("pageerror", (e) => console.log("pageerror", e.message));
-      page.on("console", (m) => {
-        if (m.type() === "error") console.log(m.text());
-      });
-      await expect(
-        page.getByRole("button", { name: "New", exact: true }),
-      ).toBeVisible();
-      await page.evaluate(compiled[label]);
-      await page.addStyleTag({ path: "frontend/src/book-workspace.css" });
-      const results = [];
-      for (const [scale, zoom] of [
-        [1, 1],
-        [0.5, 0.5],
-        [1.5, 3],
-      ]) {
-        await page.evaluate(
-          ({ fixture, scale, zoom }) => {
-            const p = window.__layoutProbe;
-            p.scale(scale);
-            p.zoom(zoom);
-            p.pageSize({
-              width: 794,
-              height: 1123,
-              margin: 75,
-              ...fixture.layout,
-            });
-            p.document({ type: "doc", content: fixture.content });
-          },
-          { fixture, scale, zoom },
-        );
-        await page.evaluate(() => document.fonts.ready);
-        await expect
-          .poll(
-            () =>
-              page.evaluate(() => {
-                try {
-                  return window.__layoutProbe.pages().length;
-                } catch {
-                  return 0;
-                }
-              }),
-            { timeout: 30000 },
-          )
-          .toBeGreaterThan(0);
-        await expect
-          .poll(
-            async () => {
-              try {
-                await page.evaluate(() => window.__layoutProbe.capture());
-                return true;
-              } catch {
-                return false;
-              }
+      const data = path.join(profile, "data");
+      fs.mkdirSync(data, { recursive: true });
+      let app;
+      try {
+        app = await electron.launch({
+          executablePath: desktopExecutable(),
+          chromiumSandbox: true,
+          args: [".", "--headless-test", `--user-data-dir=${profile}/profile`],
+          env: { ...process.env, ALDER_DATA_DIR: data },
+        });
+        console.log(fixture.name, label);
+        const page = await app.firstWindow();
+        page.on("pageerror", (e) => console.log("pageerror", e.message));
+        page.on("console", (m) => {
+          if (m.type() === "error") console.log(m.text());
+        });
+        await expect(
+          page.getByRole("button", { name: "New", exact: true }),
+        ).toBeVisible();
+        await page.evaluate(compiled[label]);
+        await page.addStyleTag({ path: "frontend/src/book-workspace.css" });
+        const results = [];
+        for (const [scale, zoom] of [
+          [1, 1],
+          [0.5, 0.5],
+          [1.5, 3],
+        ]) {
+          await page.evaluate(
+            ({ fixture, scale, zoom }) => {
+              const p = window.__layoutProbe;
+              p.scale(scale);
+              p.zoom(zoom);
+              p.pageSize({
+                width: 794,
+                height: 1123,
+                margin: 75,
+                ...fixture.layout,
+              });
+              p.document({ type: "doc", content: fixture.content });
             },
-            { timeout: 30000 },
-          )
-          .toBe(true);
-        results.push(
-          await page.evaluate(() => {
-            const capture = window.__layoutProbe.capture();
-            // The printable page map and text are the complete output contract here;
-            // view-only widget keys and random generated node identities are excluded.
-            return JSON.parse(
-              JSON.stringify(capture.pages, (key, value) =>
-                typeof value === "number"
-                  ? Math.round(value * 1000) / 1000
-                  : value,
-              ),
-            );
-          }),
-        );
+            { fixture, scale, zoom },
+          );
+          await page.evaluate(() => document.fonts.ready);
+          await expect
+            .poll(
+              () =>
+                page.evaluate(() => {
+                  try {
+                    return window.__layoutProbe.pages().length;
+                  } catch {
+                    return 0;
+                  }
+                }),
+              { timeout: 30000 },
+            )
+            .toBeGreaterThan(0);
+          await expect
+            .poll(
+              async () => {
+                try {
+                  await page.evaluate(() => window.__layoutProbe.capture());
+                  return true;
+                } catch {
+                  return false;
+                }
+              },
+              { timeout: 30000 },
+            )
+            .toBe(true);
+          results.push(
+            await page.evaluate(() => {
+              const capture = window.__layoutProbe.capture();
+              // The printable page map and text are the complete output contract here;
+              // view-only widget keys and random generated node identities are excluded.
+              return JSON.parse(
+                JSON.stringify(capture.pages, (key, value) =>
+                  typeof value === "number"
+                    ? Math.round(value * 1000) / 1000
+                    : value,
+                ),
+              );
+            }),
+          );
+        }
+        if (label === "baseline") expected = results;
+        else expect(results, fixture.name).toEqual(expected);
+      } finally {
+        await closeTestDesktop(app, data);
       }
-      if (label === "baseline") expected = results;
-      else expect(results, fixture.name).toEqual(expected);
-      await app.close();
-      app = null;
     }
     report.checks.push({
       fixture: fixture.name,
@@ -279,7 +285,6 @@ try {
   report.error = String(error.stack || error);
   process.exitCode = 1;
 } finally {
-  await app?.close();
   fs.writeFileSync(
     path.join(directory, "report.json"),
     JSON.stringify(report, null, 2),

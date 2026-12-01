@@ -1,5 +1,6 @@
 import { _electron as electron, expect } from "@playwright/test";
 import { build } from "esbuild";
+import { closeTestDesktop } from "./close-test-desktop.mjs";
 import { desktopExecutable } from "./desktop-paths.mjs";
 import fs from "node:fs";
 import os from "node:os";
@@ -17,21 +18,21 @@ await build({
 const profile = fs.mkdtempSync(
     path.join(os.tmpdir(), "alder-continuous-layout-"),
   ),
+  data = path.join(profile, "data"),
   report = { status: "running", checks: [] };
+fs.mkdirSync(data);
 let app, page;
 try {
   app = await electron.launch({
     executablePath: desktopExecutable(),
+    chromiumSandbox: true,
     args: [".", "--headless-test", `--user-data-dir=${profile}/profile`],
-    env: { ...process.env, ALDER_DATA_DIR: `${profile}/data` },
+    env: { ...process.env, ALDER_DATA_DIR: data },
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(7000);
   await app.evaluate(({ BrowserWindow }) => {
-    const w = BrowserWindow.getAllWindows()[0];
-    w.setSize(1440, 1000);
-    w.show();
-    w.focus();
+    BrowserWindow.getAllWindows()[0].setSize(1440, 1000);
   });
   await expect(
     page.getByRole("button", { name: "New", exact: true }),
@@ -39,12 +40,15 @@ try {
   await page.evaluate(
     fs.readFileSync(path.join(directory, "probe.js"), "utf8"),
   );
-  await page.addStyleTag({path:'frontend/src/book-workspace.css'});
+  await page.addStyleTag({ path: "frontend/src/book-workspace.css" });
   const ready = async () => {
     await expect
       .poll(async () => {
         try {
-          return await page.evaluate(() => window.__layoutProbe.pages().length);
+          return await page.evaluate(() => {
+            const probe = window.__layoutProbe;
+            return probe.ready() ? probe.pages().length : 0;
+          });
         } catch {
           return 0;
         }
@@ -145,16 +149,23 @@ try {
     growthPages: grown.length,
     incrementalMatchesFull: true,
   });
+  // The standalone editor has no Layout menu. Invoke the same editor command.
+  const opened = await page.evaluate(() => {
+    const probe = window.__layoutProbe;
+    const marker = probe.text().indexOf("PARA_415");
+    if (marker < 0) throw new Error("Missing paragraph in the last section");
+    probe.select(marker, marker);
+    return probe.runMenuCommand("section.properties");
+  });
+  expect(opened).toBe(true);
+  const section = page.getByRole("dialog", { name: "Section", exact: true });
+  const sectionStart = section.getByLabel("Section start", { exact: true });
+  await expect(sectionStart).toHaveValue("continuous");
+  await sectionStart.selectOption("nextPage");
+  await section.getByRole("button", { name: "Apply", exact: true }).click();
+  expect(await ready()).not.toEqual(grown);
+
   const body = page.getByRole("textbox", { name: "Text editor", exact: true });
-  await body.press(process.platform==='darwin'?'Meta+ArrowDown':'Control+End');
-  await page
-    .getByRole("button", { name: "More formatting", exact: true })
-    .click();
-  await page.getByRole("menuitem", { name: /^Section properties/ }).click();
-  await expect(page.getByLabel("Section start")).toHaveValue("continuous");
-  await page.getByLabel("Section start").selectOption("nextPage");
-  await page.getByRole("button", { name: "Apply", exact: true }).click();
-  await ready();
   await body.press("ControlOrMeta+z");
   const undone = await ready();
   expect(undone).toEqual(grown);
@@ -163,15 +174,16 @@ try {
   );
   report.status = "passed";
 } catch (error) {
+  report.status = "failed";
   report.error = error.stack;
   await page
     ?.screenshot({ path: path.join(directory, "failure.png") })
     .catch(() => {});
   throw error;
 } finally {
+  await closeTestDesktop(app, data);
   fs.writeFileSync(
     path.join(directory, "report.json"),
     JSON.stringify(report, null, 2),
   );
-  await app?.close();
 }

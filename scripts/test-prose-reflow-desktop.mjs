@@ -4,10 +4,13 @@ import { build } from "esbuild";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { closeTestDesktop } from "./close-test-desktop.mjs";
 import { desktopExecutable } from "./desktop-paths.mjs";
 const directory = path.resolve("work/prose-reflow"),
-  profile = fs.mkdtempSync(path.join(os.tmpdir(), "alder-prose-reflow-"));
+  profile = fs.mkdtempSync(path.join(os.tmpdir(), "alder-prose-reflow-")),
+  data = path.join(profile, "data");
 fs.mkdirSync(directory, { recursive: true });
+fs.mkdirSync(data);
 await build({
   entryPoints: ["scripts/layout-prototype.tsx"],
   bundle: true,
@@ -21,16 +24,14 @@ let app, page;
 try {
   app = await electron.launch({
     executablePath: desktopExecutable(),
+    chromiumSandbox: true,
     args: [".", "--headless-test", `--user-data-dir=${profile}/profile`],
-    env: { ...process.env, ALDER_DATA_DIR: `${profile}/data` },
+    env: { ...process.env, ALDER_DATA_DIR: data },
   });
   page = await app.firstWindow();
   page.on("pageerror", (error) => report.errors.push(error.message));
   await app.evaluate(({ BrowserWindow }) => {
-    const w = BrowserWindow.getAllWindows()[0];
-    w.setSize(1400, 1000);
-    w.show();
-    w.focus();
+    BrowserWindow.getAllWindows()[0].setSize(1400, 1000);
   });
   await expect(
     page.getByRole("button", { name: "New", exact: true }),
@@ -196,9 +197,9 @@ try {
     .catch(() => {});
   throw error;
 } finally {
+  await closeTestDesktop(app, data);
   fs.writeFileSync(
     path.join(directory, "report.json"),
     JSON.stringify(report, null, 2),
   );
-  await app?.close();
 }

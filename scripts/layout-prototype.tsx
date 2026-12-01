@@ -146,6 +146,7 @@ function Prototype() {
     },
     select: (start: number, end: number) =>
       editor.current!.selectRange(start, end),
+    runMenuCommand: (id: string) => editor.current!.runMenuCommand(id),
     clipboardRoundTrip: (value: DocNode, images?: Record<string, string>) => {
       const parsed = schema.nodeFromJSON(value);
       const container = window.document.createElement("div");
