@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 import zipfile
 import struct
 
@@ -60,6 +61,27 @@ class SetupTests(unittest.TestCase):
         with patch('urllib.request.urlopen') as network:
             with self.assertRaises(SetupError):fetch({'name':'missing','sha256':'0'*64,'url':'https://invalid.example'},self.root,True)
             network.assert_not_called()
+
+    def test_expired_github_release_redirect_is_retried_with_hash_verification(self):
+        url = 'https://github.com/example/project/releases/download/v1/test.bin'
+        payload = b'original'
+        item = {'name': 'test.bin', 'url': url, 'sha256': hashlib.sha256(payload).hexdigest()}
+        for content in (payload, b'corrupt'):
+            with self.subTest(content=content):
+                cache = self.root / content.decode()
+                expired = HTTPError(url, 618, 'jwt:expired', {}, io.BytesIO())
+                response = io.BytesIO(content)
+                response.status = 200
+                with patch('urllib.request.urlopen', side_effect=[expired, response]) as network:
+                    if content == payload:
+                        self.assertEqual(fetch(item, cache).read_bytes(), payload)
+                    else:
+                        with self.assertRaisesRegex(SetupError, 'Download failed checksum'):
+                            fetch(item, cache)
+                original, retry = [call.args[0] for call in network.call_args_list]
+                self.assertEqual(original.full_url, url)
+                self.assertRegex(retry.full_url, r'\?alder-retry=\d+$')
+                self.assertEqual(original.headers, retry.headers)
 
     def test_tar_traversal_is_rejected_before_strip(self):
         archive=self.root/'bad.tar'

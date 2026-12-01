@@ -5,11 +5,29 @@ import hashlib
 import os
 import shutil
 import tarfile
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 import sys
 from common import SetupError, digest
+
+
+def _open_download(url, headers):
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        return urllib.request.urlopen(request, timeout=90)
+    except urllib.error.HTTPError as error:
+        release = urllib.parse.urlsplit(url)
+        if (error.code != 618 or error.reason != 'jwt:expired'
+                or release.netloc != 'github.com' or '/releases/download/' not in release.path):
+            raise
+        # Request a fresh signed redirect when a cache serves an expired one.
+        error.close()
+        query = '&'.join(filter(None, (release.query, f'alder-retry={time.time_ns()}')))
+        fresh = release._replace(query=query).geturl()
+        return urllib.request.urlopen(urllib.request.Request(fresh, headers=headers), timeout=90)
 
 
 def fetch(item, cache, offline=False):
@@ -38,7 +56,7 @@ def fetch(item, cache, offline=False):
     headers = {'User-Agent': 'Alder-Setup/1'}
     if start: headers['Range'] = f'bytes={start}-'
     try:
-        response = urllib.request.urlopen(urllib.request.Request(item['url'], headers=headers), timeout=90)
+        response = _open_download(item['url'], headers)
     except urllib.error.HTTPError as error:
         if error.code == 416 and partial.exists():
             if valid(partial):
