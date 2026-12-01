@@ -46,8 +46,13 @@ try {
     exact: true,
   });
   await expect(editor).toBeVisible();
-  const settle = async () => {
-    await expect.poll(() => page.evaluate(() => window.__layoutProbe.ready()), { timeout: 30000 }).toBe(true);
+  const settle = async (label) => {
+    // Hidden Chromium windows can deliver one frame per second. A long edit
+    // still needs every scheduled pagination slice to complete.
+    await expect.poll(
+      () => page.evaluate(() => window.__layoutProbe.ready()),
+      { message: `Layout ready after ${label}`, timeout: 90000 },
+    ).toBe(true);
     await page.evaluate(
       () =>
         new Promise((resolve) =>
@@ -104,11 +109,11 @@ try {
       })),
     });
   });
-  await settle();
+  await settle("loading the prose fixture");
   const sameAsFresh = async (label) => {
-    const incremental = await settle();
+    const incremental = await settle(label);
     await page.evaluate(() => window.__layoutProbe.fullLayout());
-    const fresh = await settle();
+    const fresh = await settle(`full layout for ${label}`);
     expect(incremental).toEqual(fresh);
     report.checks.push({ label, pages: fresh.length });
   };
@@ -118,7 +123,7 @@ try {
     ].slice(-25);
     window.__layoutProbe.edit(4, 4, "x");
   });
-  await settle();
+  await settle("the single-character edit");
   report.retainedTail = await page.evaluate(
     () =>
       window.__retainedPageWidgets.filter((node) => node.isConnected).length,
@@ -142,7 +147,7 @@ try {
     ["Paragraph split", 0.55, 0, "\n"],
   ]) {
     const before = await page.evaluate(() => window.__layoutProbe.text());
-    const beforeMap = await settle();
+    const beforeMap = await settle(`preparing ${label}`);
     if (insert === "\n") {
       await page.evaluate((start) => {
         const p = window.__layoutProbe,
@@ -160,13 +165,13 @@ try {
         },
         { start, length, insert },
       );
-    const changed = await settle();
+    const changed = await settle(label);
     await editor.press("ControlOrMeta+z");
-    const undone = await settle();
+    const undone = await settle(`undoing ${label}`);
     expect(await page.evaluate(() => window.__layoutProbe.text())).toBe(before);
     expect(undone).toEqual(beforeMap);
     await editor.press("ControlOrMeta+Shift+z");
-    expect(await settle()).toEqual(changed);
+    expect(await settle(`redoing ${label}`)).toEqual(changed);
     await sameAsFresh(label + " with undo/redo");
   }
   // Styled headings and keep chains must retain exact fresh-layout geometry
@@ -177,7 +182,7 @@ try {
       ...Array.from({length:240},(_,i)=>({type:'paragraph',attrs:{keepWithNext:i%9===0,spaceAfter:5,lineSpacingMode:'exact',lineSpacing:18},content:[{type:'text',text:`STYLED${i} `+'A styled paragraph preserves exact page geometry. '.repeat(7)}]}))];
     window.__layoutProbe.document({type:'doc',content});
   });
-  await settle();
+  await settle("loading the styled fixture");
   await page.evaluate(()=>{
     const p=window.__layoutProbe;p.edit(0,0,'The heading grows to require several extra lines. '.repeat(5));
   });
