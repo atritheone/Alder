@@ -1,5 +1,6 @@
 import { _electron as electron, expect } from "@playwright/test";
 import { build } from "esbuild";
+import { captureTestDesktop } from "./capture-test-desktop.mjs";
 import { closeTestDesktop } from "./close-test-desktop.mjs";
 import { desktopExecutable } from "./desktop-paths.mjs";
 import fs from "node:fs";
@@ -211,7 +212,7 @@ try {
     expect(same).toBe(true);
   }
   report.checks.push("vertical merge groups remain together");
-  await page.screenshot({ path: path.join(directory, "table.png") });
+  await captureTestDesktop(app, path.join(directory, "table.png"));
   const publication = await page.evaluate(() => window.__layoutProbe.capture());
   fs.writeFileSync(path.join(directory, "pages.html"), publication.html);
   const pdf = await app.evaluate(
@@ -297,8 +298,7 @@ try {
 } catch (error) {
   report.status = "failed";
   report.error = error.stack;
-  await page
-    ?.screenshot({ path: path.join(directory, "failure.png") })
+  await captureTestDesktop(app, path.join(directory, "failure.png"))
     .catch(() => {});
   throw error;
 } finally {

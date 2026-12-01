@@ -4,6 +4,7 @@ import { build } from "esbuild";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { captureTestDesktop } from "./capture-test-desktop.mjs";
 import { closeTestDesktop } from "./close-test-desktop.mjs";
 import { desktopExecutable } from "./desktop-paths.mjs";
 const directory = path.resolve("work/prose-reflow"),
@@ -186,14 +187,13 @@ try {
   await page.evaluate(()=>window.__layoutProbe.font('monospace'));
   await sameAsFresh('Font metrics invalidate the complete page map');
   expect(await page.evaluate(()=>globalThis.__alderOperationTimings.events.some(event=>event.event==='layout.slice'))).toBe(true);
-  await page.screenshot({ path: path.join(directory, "prose.png") });
+  await captureTestDesktop(app, path.join(directory, "prose.png"));
   expect(report.errors).toEqual([]);
   report.status = "passed";
 } catch (error) {
   report.status = "failed";
   report.error = error.stack;
-  await page
-    ?.screenshot({ path: path.join(directory, "failure.png") })
+  await captureTestDesktop(app, path.join(directory, "failure.png"))
     .catch(() => {});
   throw error;
 } finally {

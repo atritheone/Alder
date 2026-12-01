@@ -33,6 +33,12 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Install native Electron
         run: node node_modules/electron/install.js
+      - name: Configure the Electron sandbox on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
       - name: Prepare isolated core runtime
         shell: bash
         run: python scripts/developer/prepare-opening-runtime.py --native-audio --state "$RUNNER_TEMP/alder-opening-core"
