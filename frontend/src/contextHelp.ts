@@ -89,8 +89,7 @@ const descriptions: Record<string, string> = {
   Styles:
     "Manage reusable paragraph and character formatting for this document.",
   "Page setup": "Set page size, margins, typography, and publication metadata.",
-  Write:
-    "Edit the continuous document. Pages flow automatically as the writing grows.",
+  Write: "Edit the document in its normal layout.",
   Pages:
     "Inspect and rearrange the document's writing pages while retaining their words and formatting.",
   "Page Preview":

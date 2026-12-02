@@ -119,6 +119,8 @@ import { DEFAULT_SPEECH_OPTIONS } from "./SpeechOptions";
 import DocumentTabs from "./DocumentTabs";
 import StartScreen, { NewDocument } from "./StartScreen";
 import { openDocuments, rememberDocumentFile, type OpeningProgress } from "./openDocuments";
+import { usesPageWorkspace } from "./documentCapabilities";
+import type { PreviewMode } from "./PublicationPreview";
 import FindPanel from "./FindPanel";
 import { replaceBookMatches } from "./bookFind";
 import DocumentOutline from "./OutlinePanel";
@@ -430,9 +432,9 @@ export default function App({ initialIntent }: { initialIntent?: StartupIntent }
     window.addEventListener("alder-txt-file-status", status);
     return () => window.removeEventListener("alder-txt-file-status", status);
   }, []);
-  const [writePreview, setWritePreview] = useState(false);
+  const [writePreview, setWritePreview] = useState<PreviewMode | false>(false);
   useEffect(() => setWritePreview(false), [project?.id]);
-  const [view, setView] = useState(() =>
+  const [requestedView, setView] = useState(() =>
       savedChoice("alder.view", ["Write", "Pages"], "Write"),
     ),
     [detail, setDetail] = useState(() =>
@@ -445,6 +447,8 @@ export default function App({ initialIntent }: { initialIntent?: StartupIntent }
     ]),
     [jobs, setJobs] = useState<Job[]>([]),
     [capabilities, setCapabilities] = useState<any>(null);
+  const paged = !!project && usesPageWorkspace(project);
+  const view = paged ? requestedView : "Write";
   const [browserCategory, setBrowserCategory] = useState("Words");
   const [findPanel, setFindPanel] = useState<{
     initial: string;
@@ -1647,7 +1651,7 @@ export default function App({ initialIntent }: { initialIntent?: StartupIntent }
       await flush();
       setView("Write");
       setPreviewRevision((n) => n + 1);
-      setWritePreview(true);
+      setWritePreview("print");
       setHint(
         "Review the PDF, then choose Print this PDF to select your printer, pages and copies.",
       );
@@ -1808,7 +1812,7 @@ export default function App({ initialIntent }: { initialIntent?: StartupIntent }
   useEffect(() => {
     const switchWorkspace = (event: KeyboardEvent) => {
       if (
-        !project ||
+        !paged ||
         event.key !== "Tab" ||
         event.repeat ||
         event.shiftKey ||
@@ -1836,7 +1840,7 @@ export default function App({ initialIntent }: { initialIntent?: StartupIntent }
     };
     window.addEventListener("keydown", switchWorkspace, true);
     return () => window.removeEventListener("keydown", switchWorkspace, true);
-  }, [project, form, panel, newOpen]);
+  }, [paged, form, panel, newOpen]);
   const initialCommandHandled = useRef(false);
   useEffect(() => {
       const handle = (command: string) => {
@@ -2439,11 +2443,12 @@ export default function App({ initialIntent }: { initialIntent?: StartupIntent }
       ] },
     ],
     Layout: [
-      ...(inChapter ? documentCommands("Page setup…") : [{ label: "Page setup…", action: () => openSettings("Page Layout") }]),
-      ...(inChapter ? [{label:"Page",submenu:["Margins…","Orientation…","Size…","Columns…"].map(label=>({...documentCommands("Page setup…")[0],label}))}] : []),
+      ...(paged ? (inChapter ? documentCommands("Page setup…") : [{ label: "Page setup…", action: () => openSettings("Page Layout") }]) : []),
+      ...(paged && inChapter ? [{label:"Page",submenu:["Margins…","Orientation…","Size…","Columns…"].map(label=>({...documentCommands("Page setup…")[0],label}))}] : []),
       ...documentCommands("Tabs…"),
-      ...documentCommands("Paragraph…", "Insert page break"),
-      ...(inChapter ? documentCommands("Insert column break", "Insert section break…",
+      ...documentCommands("Paragraph…"),
+      ...(paged ? documentCommands("Insert page break") : []),
+      ...(paged && inChapter ? documentCommands("Insert column break", "Insert section break…",
         "Section properties…", "Headers and footers…") : []),
     ],
     Review: [
@@ -2498,7 +2503,7 @@ export default function App({ initialIntent }: { initialIntent?: StartupIntent }
     View: [
       { label: "Rulers", submenu: [
         {label: "Horizontal", checkType:"checkbox", checked: writingFocus ? ruler : sandboxRuler, action: writingFocus ? toggleRuler : toggleSandboxRuler},
-        {label: "Vertical", checkType:"checkbox", checked: verticalRuler, action: toggleVerticalRuler, disabled: !inChapter},
+        {label: "Vertical", checkType:"checkbox", checked: verticalRuler, action: toggleVerticalRuler, disabled: !paged || !inChapter},
       ] },
       {
         label: outlineOpen ? "Hide outline" : "Show outline",
@@ -2787,7 +2792,7 @@ export default function App({ initialIntent }: { initialIntent?: StartupIntent }
             {[
               { name: "Write", icon: WriteGlyph },
               { name: "Pages", icon: ArrangementGlyph },
-            ].map(({ name, icon: Icon }) => (
+            ].filter(({ name }) => paged || name === "Write").map(({ name, icon: Icon }) => (
               <button
                 role="tab"
                 aria-label={name}
@@ -2900,7 +2905,7 @@ export default function App({ initialIntent }: { initialIntent?: StartupIntent }
             }
             annotations={writingFocus ? analysis?.annotations : undefined}
             annotationText={analysis?.sourceText}
-            previewActive={view === "Write" && writePreview}
+            previewMode={view === "Write" && writePreview ? writePreview : undefined}
             onPreview={(open) => {
               if (!open) {
                 setWritePreview(false);
@@ -2909,7 +2914,7 @@ export default function App({ initialIntent }: { initialIntent?: StartupIntent }
               void run(async () => {
                 await flush();
                 setPreviewRevision((n) => n + 1);
-                setWritePreview(true);
+                setWritePreview(paged ? "print" : "reading");
               });
             }}
             previewKey={previewRevision}
@@ -4738,7 +4743,7 @@ export default function App({ initialIntent }: { initialIntent?: StartupIntent }
                         await flush();
                         setPanel(null);
                         setView("Write");
-                        setWritePreview(true);
+                        setWritePreview(paged ? "print" : "reading");
                         setPreviewRevision((n) => n + 1);
                       })
                     }

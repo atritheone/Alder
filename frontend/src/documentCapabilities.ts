@@ -1,4 +1,29 @@
 import type { Project } from "./types";
+
+const continuousFormats = new Set(["md", "markdown", "html", "htm", "epub"]);
+
+export function usesPageWorkspace(project: Project): boolean {
+  const { documentKind, preferredFormat, sourceFormat } = project.settings;
+  // TXT keeps its dedicated editor and existing workspace controls.
+  if (documentKind === "txt") return true;
+  if (sourceFormat) return !continuousFormats.has(sourceFormat);
+  if (continuousFormats.has(preferredFormat)) return false;
+
+  // Older HTML and EPUB opens used the same save formats as Word and Alder.
+  // Their initial import clip was created with the workspace's first draft.
+  // Imports added later to a paged project leave its layout alone.
+  const imported = project.lastImport;
+  const clip = imported && project.clips.find((clip) => clip.id === imported.clipId);
+  const original = project.clips[0];
+  const format = imported?.name.split(".").pop()?.toLowerCase() || "";
+  return !(
+    clip?.createdAt &&
+    clip !== original &&
+    clip.createdAt === original?.createdAt &&
+    continuousFormats.has(format)
+  );
+}
+
 export type EditorFileType =
   | "txt"
   | "md"

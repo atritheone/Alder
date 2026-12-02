@@ -29,7 +29,8 @@ import Editor, { type EditorHandle } from "./Editor";
 import WriteZoom from "./WriteZoom";
 import PlainTextEditor from "./PlainTextEditor";
 import { isPlainDocument } from "./plainTextTools";
-import { editorFileType } from "./documentCapabilities";
+import { usesPageWorkspace, editorFileType } from "./documentCapabilities";
+import type { PreviewMode } from "./PublicationPreview";
 import PageArrangement from "./PageArrangement";
 import { deferredComponent } from "./deferredComponent";
 const PublicationPreview = deferredComponent(() => import("./PublicationPreview"));
@@ -50,7 +51,7 @@ import { usePlaybackSettings } from "./usePlaybackSettings";
 import { countSentences } from "./textCounts";
 import { chapterStats } from "./chapterStats";
 import type { Annotation, Chapter, Project } from "./types";
-import { pageAtPosition, type FlowPage } from "./pageFlow";
+import type { FlowPage } from "./pageFlow";
 import { pagesInRange } from "./pageRanges";
 import "./book-workspace.css";
 import DocumentReader from "./DocumentReader";
@@ -82,19 +83,21 @@ type Props = {
   annotations?: Annotation[];
   annotationText?: string;
   readingRange?: { start: number; end: number } | null;
-  previewActive: boolean;
+  previewMode?: PreviewMode;
   onPreview: (open: boolean) => void;
   previewUrl: string;
   previewKey: number;
 };
 export default function BookWorkspace(p: Props) {
   const isBook = !["txt", "docx"].includes(p.project.settings.documentKind);
+  const paged = usesPageWorkspace(p.project);
+  const previewActive = p.previewMode !== undefined;
   const chapters = p.project.book?.chapters || [];
   const [speechPlaying, setSpeechPlaying] = useState(false);
   const plainTextWriting =
     p.project.settings.documentKind === "txt" &&
     p.view === "Write" &&
-    !p.previewActive;
+    !previewActive;
   const [plainStatus, setPlainStatus] = useState("Line 1 · Col 1");
   const wordIndexes = useMemo(
     () =>
@@ -158,11 +161,11 @@ export default function BookWorkspace(p: Props) {
     setRawActive(false);
     setRawOpenError("");
   }, [chapter?.id]);
-  const showRaw = rawActive && p.view === "Write" && !p.previewActive;
+  const showRaw = rawActive && p.view === "Write" && !previewActive;
   const plainWrite =
     p.project.settings.documentKind === "txt" &&
     p.view === "Write" &&
-    !p.previewActive &&
+    !previewActive &&
     !!chapter &&
     isPlainDocument(chapter.document);
   const WritingEditor = plainWrite ? PlainTextEditor : Editor;
@@ -249,8 +252,8 @@ export default function BookWorkspace(p: Props) {
     const saved = pendingPosition.current;
     if (
       !saved ||
-      (!pages.length && !plainWrite) ||
-      (zoom !== saved.zoom && !(!plainWrite && !showRaw && ["width","page"].includes(fitPreference))) ||
+      (paged && !plainWrite && !pages.length) ||
+      (zoom !== saved.zoom && !(paged && !plainWrite && !showRaw && ["width","page"].includes(fitPreference))) ||
       chapter?.id !== chapters[Math.min(saved.chapter, chapters.length - 1)]?.id
     )
       return;
@@ -260,7 +263,7 @@ export default function BookWorkspace(p: Props) {
       positionReady.current = true;
     });
     return () => cancelAnimationFrame(frame);
-  }, [pages, chapter?.id, zoom, plainWrite, showRaw, fitPreference]);
+  }, [pages, chapter?.id, zoom, paged, plainWrite, showRaw, fitPreference]);
   useEffect(queuePosition, [zoom]);
   useEffect(() => {
     p.onPlaybackChange?.(speechPlaying);
@@ -280,7 +283,7 @@ export default function BookWorkspace(p: Props) {
     }
   }, []);
   const { speed } = usePlaybackSettings("reading");
-  const selectedPages = selection
+  const selectedPages = paged && selection
     ? Math.max(1, pagesInRange(pages, selection.from, selection.to).length)
     : 0;
   const statusContext = {
@@ -293,7 +296,7 @@ export default function BookWorkspace(p: Props) {
     readingStatusKey(
       next,
       statusContext,
-      next?.chapterId === chapter?.id && speechPlaying && !showRaw
+      paged && next?.chapterId === chapter?.id && speechPlaying && !showRaw
         ? (p.editorRef.current?.pageAtTextOffset(next.offset, next.note) ?? null)
         : null,
     );
@@ -309,7 +312,7 @@ export default function BookWorkspace(p: Props) {
   );
   useEffect(() => {
     if (
-      !speechPlaying ||
+      !paged || !speechPlaying ||
       showRaw ||
       !readingPosition ||
       readingPosition.chapterId !== chapter?.id
@@ -320,8 +323,9 @@ export default function BookWorkspace(p: Props) {
       readingPosition.note,
     );
     if (page !== null && page !== undefined) setPageNumber(formatInteger(page + 1));
-  }, [speechPlaying, readingPosition, pages, chapter?.id, showRaw]);
+  }, [paged, speechPlaying, readingPosition, pages, chapter?.id, showRaw]);
   const layout = useMemo(() => {
+    if (!paged) return undefined;
     const running = chapterRunningMatter(p.project, chapter?.id || "");
     const context = chapterSectionContext(p.project, chapter?.id || "");
     const base = {
@@ -346,6 +350,7 @@ export default function BookWorkspace(p: Props) {
     };
     return context.page ? sectionLayout(base, context.page) : base;
   }, [
+    paged,
     p.project.settings.orientation,
     p.project.language,
     p.project.settings.pageSize,
@@ -601,8 +606,10 @@ export default function BookWorkspace(p: Props) {
             {chapter.rawSource.error}
           </p>
         )}
-        {p.previewActive && (
+        {p.previewMode && (
           <PublicationPreview
+            key={p.previewMode}
+            initialMode={p.previewMode}
             onClose={() => p.onPreview(false)}
             project={p.project}
             refreshKey={p.previewKey}
@@ -610,7 +617,7 @@ export default function BookWorkspace(p: Props) {
           />
         )}
         <>
-          {p.view === "Pages" && (
+          {p.view === "Pages" && layout && (
             <PageArrangement
               key={chapter.id}
               snapshots={snapshots}
@@ -625,7 +632,7 @@ export default function BookWorkspace(p: Props) {
           )}
           <div
             className={
-              p.view === "Pages" || p.previewActive
+              p.view === "Pages" || previewActive
                 ? "book-editor measuring-editor"
                 : "book-editor"
             }
@@ -715,11 +722,12 @@ export default function BookWorkspace(p: Props) {
               readingRange={showRaw ? null : readingRange}
               persistentCaret
               pageLayout={layout}
+              continuousLayout={paged ? undefined : { zoom, lineHeight: p.project.settings.lineHeight }}
               defaultTabStopPt={p.project.settings.defaultTabStopPt}
               onBasePageSettings={patch => p.change(project => changeChapterPageSettings(project, chapter.id, patch))}
                 onDocumentPageSettings={patch => p.change(project => changeDocumentPageSettings(project, patch))}
                 onBaseRunningMatter={patch => p.change(project => changeChapterRunningMatter(project, chapter.id, patch))}
-              layoutVisible={p.view === "Write" && !p.previewActive}
+              layoutVisible={p.view === "Write" && !previewActive}
               capturePages={p.view === "Pages"}
               onPageSnapshots={(next) =>
                 setSnapshots((old) =>
@@ -756,13 +764,13 @@ export default function BookWorkspace(p: Props) {
               headingStarts={headingStarts}
             />
           </div>
-          {!p.previewActive && ["Write", "Pages"].includes(p.view) && (
+          {!previewActive && ["Write", "Pages"].includes(p.view) && (
             <form
               className="page-navigation"
-              aria-label="Chapter Pages"
+              aria-label={paged ? "Chapter Pages" : "Writing status"}
               onSubmit={(e) => {
                 e.preventDefault();
-                if (plainWrite) return;
+                if (!paged || plainWrite) return;
                 const value = parseInteger(pageNumber);
                 if (
                   Number.isInteger(value) &&
@@ -780,7 +788,7 @@ export default function BookWorkspace(p: Props) {
             >
               {plainWrite ? (
                 <span role="status">{plainStatus}</span>
-              ) : selection ? (
+              ) : !paged ? null : selection ? (
                 <span
                   className="selection-page-count"
                   title="Pages covered by the selection"
@@ -858,7 +866,7 @@ export default function BookWorkspace(p: Props) {
                 )}
               {p.view === "Write" ? <WriteZoom zoom={zoom} onChange={setZoom}
                 page={pages[Math.max(0,parseInteger(pageNumber)-1)]?.frame?.layout || layout}
-                identity={`${chapter.id}:${showRaw}`} fitEnabled={!plainWrite && !showRaw} /> : <label className="writing-zoom">
+                identity={`${chapter.id}:${showRaw}`} fitEnabled={paged && !plainWrite && !showRaw} /> : <label className="writing-zoom">
                 Zoom{" "}
                 <select
                   aria-label="Page zoom"
@@ -883,7 +891,7 @@ export default function BookWorkspace(p: Props) {
                   type="button"
                   aria-label="Preview"
                   disabled={!!chapter.rawSource?.error}
-                  data-help="Preview the saved publication layout. Back To Write returns to editing at your current position."
+                  data-help={paged ? "Preview the saved publication layout." : "Preview the saved document as continuous reading text."}
                   onClick={() => p.onPreview(true)}
                 >
                   Preview

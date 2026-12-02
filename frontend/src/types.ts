@@ -169,6 +169,7 @@ export type Project = {
   pronunciation: Pronunciation[];
   styles: NamedStyle[];
   settings: {
+    sourceFormat?: string;
     defaultTabStopPt?: number;
     stationeryPreset?: string | null;
     citationStyle?: import('./citationTypes').CitationStyle;

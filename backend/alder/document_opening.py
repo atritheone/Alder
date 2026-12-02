@@ -35,6 +35,8 @@ def imported_project(imported, name, staging):
     preferred = 'md' if suffix in ('md', 'markdown') else 'alder' if kind == 'book' else suffix if suffix in ('odt', 'rtf') else kind
     p['settings'].update(imported.get('settings') or {})
     p['settings'].update(documentKind=kind, preferredFormat=preferred, includeTitle=False, footer=False)
+    if kind != 'txt':
+        p['settings']['sourceFormat'] = suffix
     p['lastImport'] = {'name': name, 'warnings': imported.get('warnings', []), 'clipId': clip['id'], 'createdAt': now(),
         **({'pageSettings': imported['settings']} if imported.get('settings') else {}),
         **({'bookStructure': True} if imported.get('chapters') else {})}

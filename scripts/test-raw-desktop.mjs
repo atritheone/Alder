@@ -1,26 +1,29 @@
 import { desktopExecutable } from "./desktop-paths.mjs";
+import { closeTestDesktop } from "./close-test-desktop.mjs";
 import { _electron as electron, expect } from "@playwright/test";
+import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
-const app = await electron.launch({
-  executablePath: desktopExecutable(),
-  args: [
-    ".",
-    "--headless-test",
-    `--user-data-dir=${path.resolve(`work/raw-ui-${Date.now()}`)}`,
-  ],
-  env: {
-    ...process.env,
-    ALDER_DATA_DIR: path.resolve(`work/raw-desktop-${Date.now()}`),
-  },
-  timeout: 60000,
-});
+const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "alder-raw-"));
+const dataDirectory = path.join(fixture, "data");
+let app;
 try {
+  app = await electron.launch({
+    executablePath: desktopExecutable(),
+    args: [
+      ".",
+      "--headless-test",
+      `--user-data-dir=${path.join(fixture, "profile")}`,
+    ],
+    env: { ...process.env, ALDER_DATA_DIR: dataDirectory },
+    timeout: 60000,
+  });
   const page = await app.firstWindow();
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("button", { name: "Word Document" }).click();
   await page.getByRole("button", { name: "Create", exact: true }).click();
   const writing = page.getByRole("textbox", {
     name: "Chapter text editor",
@@ -134,6 +137,10 @@ try {
     );
   }, md);
   await expect(writing.locator("h1")).toHaveText("Markdown title");
+  await expect(
+    page.getByRole("tab", { name: "Pages", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.locator(".book-editor .page-sheet")).toHaveCount(0);
   await raw.click();
   expect(
     await source.evaluate((el) =>
@@ -158,66 +165,48 @@ try {
   const longSource = Array.from(
     { length: 140 },
     (_, i) =>
-      `Paragraph ${i + 1}: **formatted words** and source markup stay inside the page margins. This line wraps naturally.`,
+      `Paragraph ${i + 1}: **formatted words** and source markup wrap to the width of the editor.`,
   ).join("\n");
   await source.fill(longSource);
-  await expect
-    .poll(() => page.locator(".raw-mode .page-sheet").count())
-    .toBeGreaterThan(2);
-  const pageCount = await page.locator(".raw-mode .page-sheet").count();
+  await expect(page.locator(".raw-mode .page-sheet")).toHaveCount(0);
+  await expect(
+    page.getByRole("spinbutton", { name: "Go To Page", exact: true }),
+  ).toHaveCount(0);
   const geometry = () =>
     source.evaluate((el) => {
-      const canvas = el.closest(".flow-canvas");
-      const sheets = [...canvas.querySelectorAll(".page-sheet")].map((e) => {
-        const r = e.getBoundingClientRect();
-        return { x: r.x, y: r.y, width: r.width, height: r.height };
-      });
-      const scale = el.getBoundingClientRect().width / el.offsetWidth;
-      const margin =
-        parseFloat(getComputedStyle(canvas).getPropertyValue("--page-margin")) *
-        scale;
-      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      const failures = [];
-      let node;
-      while ((node = walker.nextNode())) {
+      const viewport = el.closest(".editor-scroll");
+      const bounds = el.getBoundingClientRect();
+      const lines = [...el.querySelectorAll("p")];
+      const gaps = lines
+        .slice(1)
+        .map(
+          (line, index) =>
+            line.getBoundingClientRect().top -
+            lines[index].getBoundingClientRect().bottom,
+        );
+      const overflowing = lines.some((line) => {
         const range = document.createRange();
-        range.selectNodeContents(node);
-        for (const r of range.getClientRects()) {
-          if (r.width < 1) continue;
-          if (
-            !sheets.some(
-              (s) =>
-                r.top >= s.y + margin - 3 &&
-                r.bottom <= s.y + s.height - margin + 3,
-            )
-          )
-            failures.push({
-              top: r.top,
-              bottom: r.bottom,
-              text: node.textContent.slice(0, 30),
-            });
-        }
-      }
-      return { sheets, failures: failures.slice(0, 10) };
+        range.selectNodeContents(line);
+        return [...range.getClientRects()].some(
+          (rect) => rect.right > bounds.right + 1,
+        );
+      });
+      return {
+        overflowing,
+        height: bounds.height,
+        maxGap: Math.max(0, ...gaps),
+        scrollable: viewport.scrollHeight > 2 * viewport.clientHeight,
+      };
     });
-  await expect.poll(async () => (await geometry()).failures).toEqual([]);
-  const field = page.getByRole("spinbutton", {
-    name: "Go To Page",
-    exact: true,
-  });
-  await field.fill("2");
-  await field.press("Enter");
-  await expect
-    .poll(() =>
-      page.locator(".raw-mode .editor-scroll").evaluate((el) => el.scrollTop),
-    )
-    .toBeGreaterThan(500);
-  await page.getByLabel("Page zoom", { exact: true }).selectOption("1.25");
-  await expect
-    .poll(() => page.locator(".raw-mode .page-sheet").count())
-    .toBe(pageCount);
-  await expect.poll(async () => (await geometry()).failures).toEqual([]);
-  await page.getByLabel("Page zoom", { exact: true }).selectOption("0.8");
+  const initial = await geometry();
+  expect(initial).toMatchObject({ overflowing: false, scrollable: true });
+  expect(initial.maxGap).toBeLessThan(2);
+  await page.getByLabel("Writing zoom", { exact: true }).selectOption("1.25");
+  const enlarged = await geometry();
+  expect(enlarged).toMatchObject({ overflowing: false, scrollable: true });
+  expect(enlarged.height).toBeGreaterThan(initial.height);
+  expect(enlarged.maxGap).toBeLessThan(2);
+  await page.getByLabel("Writing zoom", { exact: true }).selectOption("0.8");
   await source.focus();
   await source.press("Control+End");
   await source.pressSequentially(" Tail");
@@ -244,7 +233,10 @@ try {
       "Plain Paragraph 1",
     ),
   ).toBe(true);
-  await expect.poll(async () => (await geometry()).failures).toEqual([]);
+  expect(await geometry()).toMatchObject({
+    overflowing: false,
+    scrollable: true,
+  });
   const capture = await app.evaluate(async ({ BrowserWindow }) =>
     (
       await BrowserWindow.getAllWindows()[0].webContents.capturePage(
@@ -255,7 +247,10 @@ try {
       .toPNG()
       .toString("base64"),
   );
-  fs.writeFileSync("work/raw-pages.png", Buffer.from(capture, "base64"));
+  fs.writeFileSync(
+    path.join(fixture, "raw-text-flow.png"),
+    Buffer.from(capture, "base64"),
+  );
   await raw.click();
   await expect(writing.locator("strong").first()).toHaveText("formatted words");
   expect(errors).toEqual([]);
@@ -272,10 +267,5 @@ try {
   console.error(error);
   throw error;
 } finally {
-  const timer = setTimeout(() => app.process().kill(), 10000);
-  try {
-    await app.close();
-  } finally {
-    clearTimeout(timer);
-  }
+  await closeTestDesktop(app, dataDirectory);
 }

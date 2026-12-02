@@ -12,11 +12,13 @@ import type { Project } from "./types";
 import "./publication-preview.css";
 import { stationeryPrintHint } from './stationery';
 
+export type PreviewMode = "print" | "reading";
 type Props = {
   project: Project;
   refreshKey: number;
   htmlUrl: string;
   onClose?: () => void;
+  initialMode?: PreviewMode;
 };
 type Proof = {
   chapterPages?: import("./bookPageContext").ChapterPageContext[];
@@ -62,8 +64,10 @@ export default function PublicationPreview({
   refreshKey,
   htmlUrl,
   onClose,
+  initialMode = "print",
 }: Props) {
-  const [mode, setMode] = useState<"print" | "reading">("print");
+  const [mode, setMode] = useState<PreviewMode>(initialMode);
+  const [printRequested, setPrintRequested] = useState(initialMode === "print");
   const [retry, setRetry] = useState(0);
   const [proof, setProof] = useState<Proof | null>(null);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
@@ -154,6 +158,7 @@ export default function PublicationPreview({
   }, [mode]);
 
   useEffect(() => {
+    if (!printRequested) return;
     let current = true;
     const controller = new AbortController();
     let worker: Worker | undefined;
@@ -222,7 +227,7 @@ export default function PublicationPreview({
     };
     // A revision change may be an optimistic edit. Only the caller's completed
     // flush/refresh token (or an explicit retry of saved content) requests a proof.
-  }, [project.id, refreshKey, retry]);
+  }, [printRequested, project.id, refreshKey, retry]);
 
   useEffect(() => {
     if (!pdf || mode !== "print" || !canvas.current) return;
@@ -315,7 +320,10 @@ export default function PublicationPreview({
         >
           <button
             aria-pressed={mode === "print"}
-            onClick={() => setMode("print")}
+            onClick={() => {
+              setPrintRequested(true);
+              setMode("print");
+            }}
           >
             Print PDF
           </button>

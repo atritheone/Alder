@@ -1204,7 +1204,7 @@ button.danger {
   outline: none;
   min-height: 190px;
   padding: 20px 25px 45px;
-  line-height: 1.7;
+  line-height: var(--alder-editor-leading, 1.7);
   font-size: inherit;
   caret-color: #494949;
   overflow-wrap: anywhere;

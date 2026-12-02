@@ -22,7 +22,10 @@ def ready(service, identity):
     return service.get(identity)
 
 
-@pytest.mark.parametrize('suffix,preferred', [('txt','txt'), ('md','md'), ('markdown','md'), ('rtf','rtf'), ('odt','odt'), ('docx','docx'), ('pdf','docx')])
+@pytest.mark.parametrize('suffix,preferred', [
+    ('txt','txt'), ('md','md'), ('markdown','md'), ('html','docx'), ('htm','docx'),
+    ('epub','docx'), ('rtf','rtf'), ('odt','odt'), ('docx','docx'), ('pdf','docx'),
+])
 def test_import_is_staged_until_one_idempotent_commit(opening, suffix, preferred):
     opening.importer = lambda _: {'document': text_document('Imported words.'), 'settings': {'fontSize': 17}, 'warnings': ['An explicit conversion.']}
     existing = opening.store.create('Existing', 'blank'); before = deepcopy(existing)
@@ -32,6 +35,7 @@ def test_import_is_staged_until_one_idempotent_commit(opening, suffix, preferred
     assert not list((opening.store.data_dir / 'assets').glob('*'))
     saved = opening.commit(job['id'])
     assert saved['settings']['preferredFormat'] == preferred
+    assert saved['settings'].get('sourceFormat') == (None if suffix == 'txt' else suffix)
     assert saved['settings']['fontSize'] == 17
     assert saved['lastImport']['warnings'] == ['An explicit conversion.']
     assert document_text(saved['book']['chapters'][0]['document']) == 'Imported words.'

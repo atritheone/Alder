@@ -22,11 +22,11 @@ export default function WriteZoom({
   onChange,
   page,
   identity,
-  fitEnabled = true,
+  fitEnabled = !!page,
 }: {
   zoom: number;
   onChange: (zoom: number) => void;
-  page: { width: number; height: number };
+  page?: { width: number; height: number };
   identity: string;
   fitEnabled?: boolean;
 }) {
@@ -48,7 +48,7 @@ export default function WriteZoom({
     ratio: number;
   } | null>(null);
   useLayoutEffect(() => {
-    if (mode === "percentage") return;
+    if (mode === "percentage" || !page) return;
     const scroll = host.current
       ?.closest(".book-main")
       ?.querySelector<HTMLElement>(".editor-scroll");
@@ -89,7 +89,7 @@ export default function WriteZoom({
       observer.disconnect();
       cancelAnimationFrame(update);
     };
-  }, [mode, page.width, page.height, identity, zoom]);
+  }, [mode, page?.width, page?.height, identity, zoom]);
   useLayoutEffect(() => {
     const held = pending.current;
     if (!held || held.zoom !== zoom) return;
@@ -112,7 +112,7 @@ export default function WriteZoom({
     <label className="writing-zoom" ref={host}>
       Zoom{" "}
       <select
-        aria-label="Page zoom"
+        aria-label={page ? "Page zoom" : "Writing zoom"}
         value={mode === "percentage" ? String(zoom) : mode}
         onChange={(event) => {
           const value = event.target.value;

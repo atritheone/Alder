@@ -1067,6 +1067,7 @@ type Props = {
   onToggleRaw?: () => void;
   rawDisabled?: boolean;
   pageLayout?: PageLayout;
+  continuousLayout?: { zoom: number; lineHeight: number };
   onBasePageSettings?: (patch: import("./pageGeometry").PageSettings) => void;
   onDocumentPageSettings?: (patch: import("./pageGeometry").PageSettings) => void;
   onBaseRunningMatter?: (patch: import("./runningMatter").RunningMatter) => void;
@@ -1186,7 +1187,8 @@ export default forwardRef<EditorHandle, Props>(function Editor(props, ref) {
         initial,
       });
   };
-  const [ruler] = useRuler(!!props.pageLayout, props.pageLayout ? "write" : "sandbox");
+  const writing = !!(props.pageLayout || props.continuousLayout);
+  const [ruler] = useRuler(writing, writing ? "write" : "sandbox");
   const [verticalRuler] = useVerticalRuler();
   const [pageSetup,setPageSetup] = useState<{position:number;doc:PMNode;initial:import("./pageGeometry").PageSettings}|null>(null);
   const [indexDialog,setIndexDialog]=useState<{doc:PMNode;identity:string;selection:string}|null>(null);
@@ -1473,6 +1475,7 @@ export default forwardRef<EditorHandle, Props>(function Editor(props, ref) {
   const formatActions = (): { context?: boolean; label: string; disabled?: boolean; checked?:boolean|"mixed"; run: () => unknown }[] => {
     const v = editableView();
     if (!v || latest.current.rawMode) return [];
+    const documentEditor = !!(latest.current.pageLayout || latest.current.continuousLayout);
     const commands = formattingCommands(v.state);
     const menuFormatting = selectionFormatting(v.state, latest.current.styles);
     return [
@@ -1654,8 +1657,10 @@ export default forwardRef<EditorHandle, Props>(function Editor(props, ref) {
         label:'Index entries…',
         run:()=>setIndexDialog({doc:v.state.doc,identity:latest.current.identity,selection:v.state.doc.textBetween(v.state.selection.from,v.state.selection.to,' ')}),
       },
-      ...(latest.current.pageLayout?[{label:'Notes…',run:()=>showNotes()}]:[]),
-      ...(latest.current.pageLayout?[{label:'Sources…',run:()=>window.dispatchEvent(new CustomEvent('alder-sources-dialog',{detail:{identity:latest.current.identity}}))}]:[]),
+      ...(documentEditor ? [
+        { label: "Notes…", run: () => showNotes() },
+        { label: "Sources…", run: () => window.dispatchEvent(new CustomEvent("alder-sources-dialog", { detail: { identity: latest.current.identity } })) },
+      ] : []),
       {
         label: "Convert tab-separated text to table",
         disabled: !textToTable()(v.state),
@@ -1665,16 +1670,18 @@ export default forwardRef<EditorHandle, Props>(function Editor(props, ref) {
         label: "Insert link…",
         run: () => latest.current.onLink(),
       },
-      {
-        label: "Insert page break",
-        run: () =>
-          command((state, dispatch) => {
-            dispatch?.(
-              state.tr.replaceSelectionWith(schema.nodes.page_break.create()),
-            );
-            return true;
-          }),
-      },
+      ...(!latest.current.continuousLayout
+        ? [{
+            label: "Insert page break",
+            run: () =>
+              command((state, dispatch) => {
+                dispatch?.(
+                  state.tr.replaceSelectionWith(schema.nodes.page_break.create()),
+                );
+                return true;
+              }),
+          }]
+        : []),
       ...(latest.current.pageLayout
         ? [
             {
@@ -3087,7 +3094,7 @@ export default forwardRef<EditorHandle, Props>(function Editor(props, ref) {
             const field=event.target instanceof Element ? event.target.closest<HTMLElement>("[data-form-field]") : null;
             if(field&&v.editable&&!latest.current.rawMode){event.preventDefault();showFormField(field.dataset.fieldId);return true;}
             const citation=(event.target as HTMLElement)?.closest<HTMLElement>('[data-document-citation]');
-            if(citation&&v.editable&&!latest.current.rawMode&&latest.current.pageLayout){event.preventDefault();const pos=v.posAtDOM(citation,0);const found=selectedCitation(v.state.doc,pos,pos);if(found)v.dispatch(v.state.tr.setSelection(NodeSelection.create(v.state.doc,found.pos)));window.dispatchEvent(new CustomEvent('alder-sources-dialog',{detail:{identity:latest.current.identity}}));return true;}
+            if(citation&&v.editable&&!latest.current.rawMode&&(latest.current.pageLayout||latest.current.continuousLayout)){event.preventDefault();const pos=v.posAtDOM(citation,0);const found=selectedCitation(v.state.doc,pos,pos);if(found)v.dispatch(v.state.tr.setSelection(NodeSelection.create(v.state.doc,found.pos)));window.dispatchEvent(new CustomEvent('alder-sources-dialog',{detail:{identity:latest.current.identity}}));return true;}
             const note=(event.target as HTMLElement)?.closest<HTMLElement>('[data-note-id]');
             const box=event.target instanceof Element ? event.target.closest<HTMLElement>("[data-text-box]") : null;
             if(box&&v.editable&&!latest.current.rawMode){event.preventDefault();showTextBox(box.dataset.objectId);return true;}
@@ -3140,7 +3147,7 @@ export default forwardRef<EditorHandle, Props>(function Editor(props, ref) {
               item.label === "Table of contents…"
             );
             const note = target?.closest<HTMLElement>("[data-note-id]");
-            if (note && latest.current.pageLayout && !latest.current.rawMode)
+            if (note && (latest.current.pageLayout || latest.current.continuousLayout) && !latest.current.rawMode)
               contextActions.push({ label: "Edit note…", run: () => showNotes(note.dataset.noteId) });
             refreshEditorDecorations(v);
             openContextMenu(
@@ -4468,7 +4475,7 @@ export default forwardRef<EditorHandle, Props>(function Editor(props, ref) {
             >
               <Link />
             </button>
-            <button
+            {!props.continuousLayout && <button
               data-help-label="Insert page break"
               aria-label="Insert page break"
               data-overflow
@@ -4483,7 +4490,7 @@ export default forwardRef<EditorHandle, Props>(function Editor(props, ref) {
               }}
             >
               <WrapText />
-            </button>
+            </button>}
           </>
         )}
         <button
@@ -4735,7 +4742,14 @@ export default forwardRef<EditorHandle, Props>(function Editor(props, ref) {
             </div>
           </div>
         ) : (
-          <div ref={host} style={{ position: "relative" }} />
+          <div
+            ref={host}
+            style={{
+              position: "relative",
+              zoom: props.continuousLayout?.zoom,
+              "--alder-editor-leading": props.continuousLayout?.lineHeight,
+            } as React.CSSProperties}
+          />
         )}
       </div>
     </div>

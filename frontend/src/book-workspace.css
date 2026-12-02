@@ -466,7 +466,7 @@
   line-height: 0;
 }
 
-/* Raw uses the same page geometry, flow engine and navigation as formatted Write. */
+/* Preserve source line breaks in the document's current layout. */
 .raw-mode .ProseMirror p {
   margin: 0;
   white-space: pre-wrap;
