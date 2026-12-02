@@ -1,4 +1,5 @@
 import { desktopExecutable } from "./desktop-paths.mjs";
+import { closeTestDesktop } from "./close-test-desktop.mjs";
 import { _electron as electron, expect } from "@playwright/test";
 import { build } from "esbuild";
 import fs from "node:fs";
@@ -61,21 +62,70 @@ const fixture = await build({
   write: false,
 });
 const data = fs.mkdtempSync(path.join(os.tmpdir(), "alder-highlight-"));
-const app = await electron.launch({
-  executablePath: desktopExecutable(),
-  args: [".", "--headless-test", `--user-data-dir=${data}/profile`],
-  env: { ...process.env, ALDER_DATA_DIR: `${data}/data` },
-  timeout: 60000,
-});
+const fixtureDataDirectory = `${data}/data`;
+let app;
 try {
+  app = await electron.launch({
+    executablePath: desktopExecutable(),
+    args: [".", "--headless-test", `--user-data-dir=${data}/profile`],
+    env: { ...process.env, ALDER_DATA_DIR: fixtureDataDirectory },
+    timeout: 60000,
+  });
   const page = await app.firstWindow();
   await app.evaluate(({ BrowserWindow }) => {
     const window = BrowserWindow.getAllWindows()[0];
     window.setSize(1280, 900);
-    window.showInactive();
   });
-  await page.getByRole("button", { name: "New", exact: true }).waitFor();
+  // Open a fixture document to load the paginated editor's stylesheet.
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("button", { name: "Word Document" }).click();
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("textbox", { name: "Chapter text editor" }).waitFor();
   await page.evaluate(fixture.outputFiles[0].text);
+
+  for (const { text, width, wraps } of [
+    { text: "Alpha bravo charlie delta", width: "13ch", wraps: true },
+    { text: "Alpha bravo: charlie delta", width: "30ch", wraps: false },
+  ]) {
+    const highlight = await page.evaluate(
+      ({ text, width }) => {
+        const h = highlightTest;
+        h.host.classList.add("page-flow");
+        h.view.dom.style.cssText = `width:${width};min-height:0;font:16px/24px monospace;white-space:normal`;
+        h.load([text]);
+        h.word(6, 11);
+        const previousTop = h.host.querySelector(".reading-word").getBoundingClientRect().top;
+        const start = text.indexOf("charlie");
+        h.word(start, start + "charlie".length);
+        const word = h.host.querySelector(".reading-word");
+        const ink = h.host.querySelector(".reading-ink");
+        const animatedColor = getComputedStyle(ink).backgroundColor;
+        const initialInkOpacity = getComputedStyle(ink).opacity;
+        // Deliver the scroll event while the same word is still being read.
+        h.host.closest(".editor-scroll").dispatchEvent(new Event("scroll"));
+        const result = {
+          wraps: word.getBoundingClientRect().top > previousTop + 1,
+          word: word.textContent,
+          initialInkOpacity,
+          inkOpacity: getComputedStyle(ink).opacity,
+          animatedColor,
+          fallbackColor: getComputedStyle(word).backgroundColor,
+        };
+        h.host.classList.remove("page-flow");
+        h.view.dom.removeAttribute("style");
+        return result;
+      },
+      { text, width },
+    );
+    expect(highlight).toMatchObject({
+      wraps,
+      word: "charlie",
+      initialInkOpacity: "1",
+      inkOpacity: "0",
+      fallbackColor: highlight.animatedColor,
+    });
+  }
+
   await page.evaluate(() =>
     highlightTest.load(["Alpha bravo charlie delta echo."]),
   );
@@ -368,5 +418,5 @@ try {
   );
   throw error;
 } finally {
-  await app.close();
+  await closeTestDesktop(app, fixtureDataDirectory);
 }
