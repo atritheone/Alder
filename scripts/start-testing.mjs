@@ -40,6 +40,8 @@ const excluded = new Set([
   ".pytest_cache",
   "test-results",
 ]);
+// node-gyp generates this tree in each workspace. The root build/ has source assets.
+const windowsMenuOutput = path.join("electron", "native", "windows-menu", "build");
 const exists = async (file) => Boolean(await fs.stat(file).catch(() => null));
 
 async function sourceFiles() {
@@ -48,12 +50,17 @@ async function sourceFiles() {
     for (const entry of await fs.readdir(path.join(source, relative), {
       withFileTypes: true,
     })) {
-      if (excluded.has(entry.name) || /\.py[co]$/.test(entry.name)) continue;
+      const name = path.join(relative, entry.name);
+      if (
+        name === windowsMenuOutput ||
+        excluded.has(entry.name) ||
+        /\.py[co]$/.test(entry.name)
+      )
+        continue;
       if (entry.isSymbolicLink())
         throw new Error(
           `Source links are not supported: ${relative}/${entry.name}`,
         );
-      const name = path.join(relative, entry.name);
       if (entry.isDirectory()) await visit(name);
       else if (entry.isFile()) result.push(name);
     }
