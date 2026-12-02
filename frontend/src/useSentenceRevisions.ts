@@ -38,10 +38,21 @@ export function useSentenceRevisions(
   useEffect(() => {
     if (text === undefined || !projectId || !enabled) return;
     let disposed = false;
+    let finishPassage = true;
     const controller = new AbortController();
     let job: string | undefined;
     let sequence = -1;
     let timer: ReturnType<typeof setTimeout>;
+    setState((previous) => ({
+      ...previous,
+      busy: true,
+      status: "Reviewing sentence structure…",
+    }));
+    const cancelJob = () => {
+      if (!job) return;
+      const suffix = finishPassage ? "?finish_passage=true" : "";
+      void api(`/api/proofreading/jobs/${job}${suffix}`, "DELETE").catch(() => {});
+    };
     const poll = async () => {
       try {
         const result = await api<Result>(
@@ -101,11 +112,6 @@ export function useSentenceRevisions(
       async () => {
         try {
           if (disposed) return;
-          setState((s) => ({
-            ...s,
-            busy: true,
-            status: "Reviewing sentence structure…",
-          }));
           let focus = 0;
           if (submitted.current.targetId === targetId) {
             const previous = submitted.current.text;
@@ -133,7 +139,7 @@ export function useSentenceRevisions(
           });
           job = result.id;
           if (disposed) {
-            void api(`/api/proofreading/jobs/${job}`, "DELETE").catch(() => {});
+            cancelJob();
             return;
           }
           await poll();
@@ -152,10 +158,12 @@ export function useSentenceRevisions(
       disposed = true;
       controller.abort();
       clearTimeout(timer);
-      if (job)
-        void api(`/api/proofreading/jobs/${job}`, "DELETE").catch(() => {});
+      cancelJob();
     };
-    stop.current = cancel;
+    stop.current = () => {
+      finishPassage = false;
+      cancel();
+    };
     return cancel;
   }, [
     text,
@@ -185,7 +193,7 @@ export function useSentenceRevisions(
         )
       : [],
     status: enabled ? state.status : "",
-    busy: enabled && state.busy,
+    busy: enabled && text !== undefined && !!projectId && state.busy,
     cancel: () => {
       stop.current();
       setState((s) => ({

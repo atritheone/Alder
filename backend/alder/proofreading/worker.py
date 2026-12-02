@@ -22,7 +22,8 @@ def main():
     protocol = sys.stdout
     sys.stdout = sys.stderr
     from llama_cpp import Llama, LlamaGrammar
-    model = Llama(model_path=args.model, n_ctx=4096, n_threads=max(1, min(4, (os.cpu_count() or 2) // 2)),
+    threads = max(1, min(4, (os.cpu_count() or 2) // 2))
+    model = Llama(model_path=args.model, n_ctx=4096, n_threads=threads, n_threads_batch=threads,
                   n_gpu_layers=0, verbose=False)
     schema = {"type": "object", "properties": {"corrected": {"type": "string"}},
               "required": ["corrected"], "additionalProperties": False}

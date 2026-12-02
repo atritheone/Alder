@@ -3987,16 +3987,18 @@ export default function App({ initialIntent }: { initialIntent?: StartupIntent }
           Spelling &amp; grammar{" \u00a0"}
           {proofreading.error
             ? "error"
-            : proofreading.capabilities?.engines.rules.available === false
-              ? "basic only"
-              : proofreading.result?.status === "partial" ||
-                  proofreading.result?.status === "failed"
-                ? "incomplete"
-                : proofreading.result?.status === "cancelled"
-                  ? "cancelled"
-                  : proofreading.result?.status === "completed"
-                    ? `${formatInteger(proofreading.result.annotations.length)} suggestions`
-                    : "checking…"}
+            : proofreading.revisionBusy
+              ? "reviewing sentences…"
+              : proofreading.capabilities?.engines.rules.available === false
+                ? "basic only"
+                : proofreading.result?.status === "partial" ||
+                    proofreading.result?.status === "failed"
+                  ? "incomplete"
+                  : proofreading.result?.status === "cancelled"
+                    ? "cancelled"
+                    : proofreading.result?.status === "completed"
+                      ? `${formatInteger(proofreading.result.annotations.length)} suggestions`
+                      : "checking…"}
         </button>
         <span
           className="status-project-count"

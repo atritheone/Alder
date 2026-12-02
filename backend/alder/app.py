@@ -443,8 +443,8 @@ def create_app(data_dir: Path | str | None = None, project_root: Path | str | No
         return proofreading.get(job_id)
 
     @app.delete("/api/proofreading/jobs/{job_id}")
-    def proofreading_cancel(job_id: str):
-        return proofreading.cancel(job_id)
+    def proofreading_cancel(job_id: str, finish_passage: bool = False):
+        return proofreading.cancel(job_id, finish_passage=finish_passage)
 
     @app.get("/api/publishing/capabilities")
     def publishing_capabilities():

@@ -199,6 +199,39 @@ def test_superseded_request_is_cancelled(service, monkeypatch):
     assert first['sourceHash'] != second['sourceHash']
 
 
+@pytest.mark.parametrize("finish_passage", [False, True])
+def test_sentence_review_cancellation_controls_inflight_model(service, monkeypatch, finish_passage):
+    monkeypatch.setattr(service.resources, "capabilities", lambda: {"model": {"available": True}})
+    entered = threading.Event()
+    release = threading.Event()
+    interrupted = threading.Event()
+
+    def check(text, config, cancelled):
+        entered.set()
+        while not release.wait(.01):
+            if cancelled():
+                interrupted.set()
+                raise InterruptedError()
+        return text
+
+    monkeypatch.setattr(service.model, "check", check)
+    job = service.start({"text": "She walked home.", "targetId": "chapter:revision", "revision": True})
+    try:
+        assert entered.wait(1)
+        service.cancel(job["id"], finish_passage=finish_passage)
+        if finish_passage:
+            assert not interrupted.wait(.15)
+            assert service.get(job["id"])["status"] == "running"
+            release.set()
+        else:
+            assert interrupted.wait(1)
+        result = finish(service, job["id"])
+        assert result["status"] == "cancelled"
+        assert result["annotations"] == []
+    finally:
+        release.set()
+
+
 def test_personal_words_persist_without_manuscript(service):
     assert service.save_personal_words(['Alderism', 'Alderism']) == ['Alderism']
     assert service.personal_words() == ['Alderism']

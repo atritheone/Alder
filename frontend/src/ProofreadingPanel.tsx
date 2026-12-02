@@ -219,7 +219,7 @@ export default function ProofreadingPanel({
           <p role="status" aria-live="polite">
             {c.status}
           </p>
-          <p role="status">{c.revisionStatus}</p>
+          {!c.revisionBusy && <p role="status">{c.revisionStatus}</p>}
           <label>
             <input
               type="checkbox"

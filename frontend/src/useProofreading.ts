@@ -46,6 +46,7 @@ export function useProofreading(
   const [refresh, setRefresh] = useState(0);
   const [advanced, setAdvanced] = useState(false);
   const [revisionRequest, setRevisionRequest] = useState(0);
+  const [revisionRefresh, setRevisionRefresh] = useState(0);
   const [rephrase, setRephrase] = useState(false);
   const [revisionRange, setRevisionRange] = useState<{
     start: number;
@@ -109,7 +110,7 @@ export function useProofreading(
     languages,
     capabilities?.engines.model.available === true &&
       (project?.settings.sentenceRevisions !== false || revisionRequest > 0),
-    revisionRequest + refresh,
+    revisionRequest + revisionRefresh,
     revisionRange,
     rephrase,
     flush,
@@ -305,10 +306,13 @@ export function useProofreading(
       error ||
       (cancelled
         ? "Check cancelled."
-        : current?.message || "Waiting to check this text…"),
+        : revisions.busy
+          ? revisions.status
+          : current?.message || "Waiting to check this text…"),
     recheck: () => {
       setIgnored(new Set());
       setRefresh((value) => value + 1);
+      setRevisionRefresh((value) => value + 1);
     },
     reviewAdvanced: () => {
       setAdvanced(true);

@@ -138,7 +138,7 @@ class ProofreadingService:
                    "sentences": 0, "readingSeconds": round(len(checked_text.split()) / 3), "sequence": 0,
                    "coverage": {"totalBlocks": 0, "checkedBlocks": 0, "advancedBlocks": 0, "skippedBlocks": 0},
                    "message": "Waiting to check this text.", "truncated": False, "warnings": [],
-                   "_cancel": threading.Event(), "_created": time.monotonic()}
+                   "_cancel": threading.Event(), "_stop_model": threading.Event(), "_created": time.monotonic()}
             self.jobs[job["id"]] = job
             if revise:
                 if not self.resources.capabilities()['model']['available']:
@@ -340,7 +340,10 @@ class ProofreadingService:
                     block_config = block.get('configuration', config)
                     if config.get('task')=='revise':
                         block_config={**block_config,'acceptedWords':sorted(set(block_config['acceptedWords'])|source_identifiers(block['text']))}
-                    interrupted = lambda: self.closed.is_set() or self.speech_busy() or (config.get('task') != 'revise' and self._cancelled(job))
+                    interrupted = lambda: (
+                        self.closed.is_set() or self.speech_busy() or job["_stop_model"].is_set()
+                        or (config.get('task') != 'revise' and self._cancelled(job))
+                    )
                     corrected = (self._generate_revision(block['text'],block_config,interrupted,lambda:self._cancelled(job))
                                  if config.get('task')=='revise' else self.model.check(block['text'],block_config,interrupted))
                     if config.get('task') == 'revise' and not self._cancelled(job):
@@ -421,10 +424,12 @@ class ProofreadingService:
         with self.lock:
             return self._public(self.jobs[identifier])
 
-    def cancel(self, identifier):
+    def cancel(self, identifier, *, finish_passage=False):
         with self.lock:
             job = self.jobs[identifier]
             job["_cancel"].set()
+            if not finish_passage:
+                job["_stop_model"].set()
             return self._public(job)
 
     def _prune(self):
