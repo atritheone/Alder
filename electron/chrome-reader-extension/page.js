@@ -10,13 +10,29 @@ import { accessKeys, siteAccess } from "./siteAccess";
   const articles = "article,[role=article]";
   const articleBody = '[itemprop~="articleBody"]';
   const mainContent = "main,[role=main]";
+  const proseFlow = `pre,figcaption,td,th,${paragraphs},${headings}`;
   const blocks = `section,div,li,pre,td,th,figcaption,dd,dt,${paragraphs},${headings},${articles},${articleBody},${mainContent}`;
   const shortArticleBlocks = `li,dd,dt,${paragraphs},${headings}`;
   const minimumBlockSize = 64;
   const maximumParagraphEvidence = 96;
   const minimumParagraphEvidence = 16;
-  const ignored = "script,style,noscript,template,nav,aside,footer,button,input,select,textarea,[contenteditable]:not([contenteditable=false]),[role=button],[aria-hidden=true],[hidden]";
-  const nonInteractiveText = ignored + ",a[href],[role=link],[role=menuitem],summary,label,[data-alder-reader-controls]";
+  const pageChrome = [
+    "nav", "aside", "footer", `header:not(:is(${articles},${articleBody},${mainContent}) header)`,
+    "[role=navigation]", "[role=banner]", "[role=contentinfo]", "[role=complementary]",
+    "[role=toolbar]", "[role=search]", "[role=menu]", "[role=menubar]", "[role=tablist]",
+  ];
+  const widgets = [
+    "button", "input", "select", "textarea", "summary", "label",
+    "[role=button]", "[role=menuitem]", "[role=menuitemcheckbox]", "[role=menuitemradio]",
+    "[role=tab]", "[role=checkbox]", "[role=radio]", "[role=switch]", "[role=option]",
+    "[role=slider]", "[role=combobox]", "[role=listbox]", "[onclick][tabindex]",
+    "[aria-haspopup]:not([aria-haspopup=false])", "[aria-pressed]", "[aria-expanded][aria-controls]",
+  ];
+  const ignored = [...pageChrome, ...widgets, "script", "style", "noscript", "template", "svg",
+    "[contenteditable]:not([contenteditable=false])", "[aria-hidden=true]", "[hidden]",
+    "[data-alder-reader-controls]"].join(",");
+  const links = "[href],[role=link]";
+  const nonInteractiveText = `${ignored},${links}`;
   const highlightName = "alder-current-word";
   const readableName = "alder-readable-text";
   const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
@@ -52,9 +68,16 @@ import { accessKeys, siteAccess } from "./siteAccess";
     CSS.highlights.delete(highlightName);
     animation?.clear();
   }
+  function composedClosest(node, selector) {
+    // Slotted text can render inside a control that isn't its DOM ancestor.
+    for (let item = node; item;) {
+      if (item instanceof Element && item.matches(selector)) return item;
+      item = item.assignedSlot ?? item.parentNode ?? (item instanceof ShadowRoot ? item.host : null);
+    }
+  }
   function visible(node) {
     const parent = node.parentElement;
-    return parent && !parent.closest(ignored) &&
+    return parent && !composedClosest(node, ignored) &&
       parent.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true });
   }
   function forgetTint(node) {
@@ -63,18 +86,33 @@ import { accessKeys, siteAccess } from "./siteAccess";
     readable.delete(range);
     tinted.delete(node);
   }
-  function proseBlock(node) {
-    const parent = node.parentElement;
-    if (!parent || !node.data.trim() || parent.closest(ignored)) return;
-    const block = parent.closest(blocks) || document.body;
-    if (!block.closest(nonInteractiveText)) return block;
+  function layoutBlock(parent, displayCache) {
+    const prose = parent?.closest(proseFlow);
+    if (prose) return prose;
+    for (let element = parent; element; element = element.parentElement) {
+      if (element.matches(blocks) || element.localName.includes("-")) return element;
+      if (!displayCache.has(element)) {
+        const { display } = getComputedStyle(element);
+        displayCache.set(element, /^(?:block|flow-root|flex|grid|table|list-item|inline-block|inline-flex|inline-grid)$/u.test(display));
+      }
+      if (displayCache.get(element)) return element;
+    }
+    return document.body;
   }
-  function indexTree(root, dirty, removed = false) {
+  function proseBlock(node, displayCache) {
+    const parent = node.parentElement;
+    if (!parent || !node.data.trim() || composedClosest(node, ignored)) return;
+    const block = layoutBlock(parent, displayCache);
+    const link = composedClosest(node, links);
+    // Retain ordinary inline links in speech when the surrounding prose qualifies.
+    if (!link || (link.matches("a[href]") && block !== link && block.contains(link))) return block;
+  }
+  function indexTree(root, dirty, displayCache, removed = false) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let node = root.nodeType === Node.TEXT_NODE ? root : walker.nextNode();
     while (node) {
       const before = textBlocks.get(node);
-      const block = removed ? undefined : proseBlock(node);
+      const block = removed ? undefined : proseBlock(node, displayCache);
       if (before && before !== block) {
         blocksByElement.get(before).nodes.delete(node);
         textBlocks.delete(node);
@@ -95,7 +133,7 @@ import { accessKeys, siteAccess } from "./siteAccess";
   function proseLength(nodes) {
     let size = 0;
     for (const node of nodes) {
-      if (node.parentElement.closest(nonInteractiveText)) continue;
+      if (composedClosest(node, links)) continue;
       size += node.data.trim().replace(/\s+/gu, " ").length;
       if (size >= maximumParagraphEvidence) return maximumParagraphEvidence;
     }
@@ -105,7 +143,7 @@ import { accessKeys, siteAccess } from "./siteAccess";
     if (qualifies) readableBlocks.add(block);
     else readableBlocks.delete(block);
     for (const node of nodes) {
-      if (!qualifies || node.parentElement.closest(nonInteractiveText)) {
+      if (!qualifies || composedClosest(node, links)) {
         forgetTint(node);
         continue;
       }
@@ -183,23 +221,25 @@ import { accessKeys, siteAccess } from "./siteAccess";
     }
     readable = new Highlight();
     const initial = new Set();
-    indexTree(document.body, initial);
+    indexTree(document.body, initial, new WeakMap());
     tintBlocks(initial);
     CSS.highlights.set(readableName, readable);
     observer = new MutationObserver(records => {
       const dirty = new Set();
+      const displayCache = new WeakMap();
       for (const record of records) {
         if (record.type === "childList") {
-          for (const node of record.removedNodes) indexTree(node, dirty, true);
-          for (const node of record.addedNodes) if (node.isConnected) indexTree(node, dirty);
-        } else if (record.target.isConnected) indexTree(record.target, dirty);
+          for (const node of record.removedNodes) indexTree(node, dirty, displayCache, true);
+          for (const node of record.addedNodes) if (node.isConnected) indexTree(node, dirty, displayCache);
+        } else if (record.target.isConnected) indexTree(record.target, dirty, displayCache);
       }
       tintBlocks(dirty);
       queuePosition();
     });
     observer.observe(document.body, {
       childList: true, characterData: true, subtree: true, attributes: true,
-      attributeFilter: ["aria-hidden", "contenteditable", "hidden", "role", "href", "itemprop"],
+      attributeFilter: ["aria-hidden", "aria-haspopup", "aria-pressed", "aria-expanded", "aria-controls",
+        "contenteditable", "hidden", "role", "href", "itemprop", "onclick", "tabindex", "slot"],
     });
   }
   function disable() {
@@ -328,6 +368,7 @@ import { accessKeys, siteAccess } from "./siteAccess";
         ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
     });
     const points = [], text = [];
+    const displayCache = new WeakMap();
     let previousBlock, truncated = false;
     if (range.startContainer.nodeType === Node.TEXT_NODE) walker.currentNode = range.startContainer;
     let node = walker.currentNode.nodeType === Node.TEXT_NODE ? walker.currentNode : walker.nextNode();
@@ -336,7 +377,7 @@ import { accessKeys, siteAccess } from "./siteAccess";
       // Preserve whitespace between inline elements in an eligible paragraph.
       const block = node.nodeType === Node.TEXT_NODE && node.data.trim()
         ? textBlocks.get(node)
-        : parent?.closest(blocks) || document.body;
+        : layoutBlock(parent, displayCache);
       const included = selected || readableBlocks.has(block);
       if (included && node.nodeName === "BR" && range.intersectsNode(node) && visible(node)) {
         if (text.length && !/\s/u.test(text.at(-1))) {
@@ -346,7 +387,7 @@ import { accessKeys, siteAccess } from "./siteAccess";
       } else if (included && node.nodeType === Node.TEXT_NODE && range.intersectsNode(node) && visible(node)) {
         const start = node === range.startContainer ? range.startOffset : 0;
         const end = node === range.endContainer ? range.endOffset : node.length;
-        const sourceBlock = block || parent.closest(blocks);
+        const sourceBlock = block || layoutBlock(parent, displayCache);
         if (sourceBlock !== previousBlock && previousBlock && text.length < 15998 && text.length) {
           text.push("\n", "\n");
           points.push(null, null);
@@ -411,7 +452,8 @@ import { accessKeys, siteAccess } from "./siteAccess";
     return true;
   }
   function wordStart(node, offset) {
-    const root = node.parentElement.closest(blocks) || node.parentElement;
+    const displayCache = new WeakMap();
+    const root = textBlocks.get(node);
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
       acceptNode: item => item.nodeType === Node.TEXT_NODE || item.nodeName === "BR"
         ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
@@ -420,7 +462,7 @@ import { accessKeys, siteAccess } from "./siteAccess";
     const parts = [];
     let prefix = "", previous;
     while (prefix.length < 128 && (previous = walker.previousNode())) {
-      if (previous.nodeName === "BR" || previous.parentElement.closest(blocks) !== node.parentElement.closest(blocks)) break;
+      if (previous.nodeName === "BR" || (textBlocks.get(previous) || layoutBlock(previous.parentElement, displayCache)) !== root) break;
       if (!visible(previous)) continue;
       prefix = previous.data.slice(-128) + prefix;
       parts.push({ node: previous, start: prefix.length, offset: Math.max(0, previous.length - 128) });
@@ -437,10 +479,10 @@ import { accessKeys, siteAccess } from "./siteAccess";
   }
   function readableHit(event) {
     if (!readable || !event.isTrusted || !(event.target instanceof Element) ||
-        event.target.closest(nonInteractiveText)) return;
+        event.composedPath().some(node => node instanceof Element && node.matches(nonInteractiveText))) return;
     const caret = document.caretRangeFromPoint(event.clientX, event.clientY);
     const node = caret?.startContainer;
-    if (node?.nodeType !== Node.TEXT_NODE || !tinted.has(node) || !visible(node)) return;
+    if (node?.nodeType !== Node.TEXT_NODE || !tinted.has(node) || composedClosest(node, nonInteractiveText) || !visible(node)) return;
     const hit = document.createRange();
     hit.setStart(node, Math.max(0, caret.startOffset - 1));
     hit.setEnd(node, Math.min(node.length, caret.startOffset + 1));

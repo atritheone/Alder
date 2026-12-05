@@ -25,9 +25,9 @@ policies can restrict loading unpacked extensions or local connectors.
 
 - The extension lightly tints article text when the webpage loads, including
   short paragraphs, quotes and section headings within the article. Elsewhere,
-  Alder highlights substantial text blocks and leaves standalone headings and
-  short labels untinted. Click
-  any tinted word to start Alder’s local speech service and read from there,
+  Alder highlights substantial text blocks. Standalone headings, short labels,
+  navigation and controls stay untinted. Click any tinted word to start
+  Alder’s local speech service and read from there,
   even with the desktop app and browser side panel closed. The cursor changes
   to a hand over readable text. The spoken word uses Alder’s animated highlight.
   The rest of the text stays tinted and clickable during playback, so you can

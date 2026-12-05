@@ -19,14 +19,41 @@ const article = `<section>
   <div id="short-line">Short label</div>
 </section>
 <article style="margin-top:36px;min-height:150vh">
-  <p>Read this carefully and follow the details in the first paragraph before turning the page:</p>
+  <p>Read this carefully and follow the details in the first paragraph before turning the page:<store-link href="/linked">Controlmarker</store-link></p>
   <aside>Skipmarker</aside>
   <div id="article-quote">“Proceed carefully,” she said.</div>
   <h2 id="article-heading">Next section</h2>
   <p id="paragraph"><strong>Al</strong>der reads these words aloud. Every sentence stays visible as the voice continues reading the rest of the passage.</p>
   <a href="/linked">Follow this link</a>
 </article>`;
-const server = createServer((_req, res) => res.writeHead(200, { "Content-Type": "text/html", "Content-Security-Policy": "media-src 'none'" }).end(article));
+const controlPage = `<header>
+  <div role="toolbar"><span>Page controls use descriptive text that can be longer than some short article passages.</span></div>
+</header>
+<div id="custom-controls">
+  <store-link id="custom-library" href="/linked">Library and listening history</store-link>
+  <store-link href="/linked">View the items on your wish list</store-link>
+  <menu-trigger aria-haspopup="menu">Help and account settings</menu-trigger>
+</div>
+<div>
+  <span style="display:block">Save on your annual plan today.</span>
+  <span style="display:block">Twelve credits are available for less.</span>
+</div>
+<div>
+  <copy-line>A promotion has its own short headline.</copy-line>
+  <copy-line>The next independent line describes the offer.</copy-line>
+</div>
+<action-surface id="shadow-control">This long slotted caption belongs to a custom button and should continue to act like one.</action-surface>
+<script>
+  document.querySelector("#custom-library").addEventListener("click", () => location.assign("/linked"));
+  const root = document.querySelector("#shadow-control").attachShadow({mode: "open"});
+  const button = document.createElement("button");
+  button.append(document.createElement("slot"));
+  button.addEventListener("click", () => { button.dataset.activated = "yes"; });
+  root.append(button);
+</script>`;
+const server = createServer((req, res) => res
+  .writeHead(200, { "Content-Type": "text/html", "Content-Security-Policy": "media-src 'none'" })
+  .end(req.url === "/controls" ? controlPage : article));
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const webpage = `http://127.0.0.1:${server.address().port}/`;
 const port = process.platform === "win32" ? "reader.cmd" : "reader";
@@ -225,7 +252,9 @@ try {
   await expect.poll(audioState).toMatchObject({ paused: false, pitch: true, rate: 1.25 });
   await worker.evaluate(() => chrome.storage.local.set({ speed: 1 }));
   await expect.poll(() => web.evaluate(() => window.readerWords), { timeout: 20000 }).toContain("Alder");
-  expect(await web.evaluate(() => window.readerWords)).not.toContain("Skipmarker");
+  const wordsRead = await web.evaluate(() => window.readerWords);
+  expect(wordsRead).not.toContain("Skipmarker");
+  expect(wordsRead).not.toContain("Controlmarker");
   expect(await web.evaluate(() => window.readerBlocks)).toEqual(["article-quote", "article-heading", "paragraph"]);
   await expect.poll(() => web.evaluate(() => window.readerAnimated)).toBe(true);
   expect(await controls.boundingBox()).toEqual(initialControls);
@@ -281,6 +310,18 @@ try {
   await expect.poll(tinted).toBe(articleTintCount);
   await expect(controls).toHaveCount(0);
   console.log("Reader tint followed cross-site navigation and links remained usable before opening the panel.");
+
+  const store = await chrome.newPage();
+  await store.goto(new URL("controls", webpage).href);
+  await expect.poll(() => store.evaluate(() => CSS.highlights.get("alder-readable-text")?.size)).toBe(0);
+  const slotted = store.getByRole("button", { name: /long slotted caption/ });
+  await slotted.click();
+  await expect(slotted).toHaveAttribute("data-activated", "yes");
+  await expect(store.getByRole("group", { name: "Read with Alder" })).toHaveCount(0);
+  await store.locator("#custom-library").click();
+  await expect(store).toHaveURL(new URL("linked", webpage).href);
+  await store.close();
+  console.log("Custom links, slotted buttons, and independent short labels stayed untinted.");
 
   const panel = await chrome.newPage();
   await panel.goto(new URL("panel.html", worker.url()).href);
