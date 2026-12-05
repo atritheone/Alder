@@ -79,9 +79,15 @@ class Store:
         finally:
             conn.close()
 
-    def list_projects(self) -> list[dict]:
+    def list_projects(self, *, open_list=False) -> list[dict]:
+        fields = "id,name,revision,updated_at AS updatedAt"
+        if open_list:
+            fields += """,
+                json_array_length(snapshot,'$.book.chapters') AS chapterCount,
+                CASE WHEN json_array_length(snapshot,'$.book.chapters') = 1
+                     THEN json_extract(snapshot,'$.lastImport.name') END AS filename"""
         with self.connection() as conn:
-            return [dict(row) for row in conn.execute("SELECT id,name,revision,updated_at AS updatedAt FROM projects ORDER BY updated_at DESC")]
+            return [dict(row) for row in conn.execute(f"SELECT {fields} FROM projects ORDER BY updated_at DESC")]
 
     def get(self, project_id: str) -> dict:
         with self.connection() as conn:

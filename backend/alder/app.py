@@ -192,8 +192,8 @@ def create_app(data_dir: Path | str | None = None, project_root: Path | str | No
         return FileResponse(target, media_type='font/ttf')
 
     @app.get("/api/projects")
-    def projects():
-        return {"projects": store.list_projects()}
+    def projects(openList: bool = False):
+        return {"projects": store.list_projects(open_list=openList)}
 
     from .citation_sources import CitationSources
     source_library = CitationSources(store)

@@ -626,7 +626,15 @@ function registerIPC() {
   ipcMain.handle("alder:request", async (e,method,p,body,id) => {
     trusted(e);
     const owned = id === undefined ? undefined : cancellable.begin(id, method, apiPath(p), body);
-    try { return await publicationRequest(method,p,body,owned?.signal); }
+    try {
+      const result = await publicationRequest(method,p,body,owned?.signal);
+      if (method === "GET" && p === "/api/projects?openList=true") {
+        const single = result.projects.filter((project: { chapterCount: number }) => project.chapterCount === 1);
+        const filenames = await documentFiles.filenames(single.map((project: { id: string }) => project.id)).catch(() => new Map());
+        for (const project of single) project.filename = filenames.get(project.id) ?? project.filename;
+      }
+      return result;
+    }
     finally { owned?.finish(); }
   });
   ipcMain.handle("alder:upload", async (e, p, name, bytes, fields) => {

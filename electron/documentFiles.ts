@@ -39,6 +39,11 @@ export class DocumentFiles {
   private bindings: Record<string, Binding> | null = null;
   private writes: Promise<void> = Promise.resolve();
   constructor(private readonly statePath: string) {}
+
+  async filenames(ids: string[]) {
+    const records = await this.read();
+    return new Map(ids.flatMap(id => records[id] ? [[id, path.basename(records[id].path)] as const] : []));
+  }
   private async read() {
     if (this.bindings) return this.bindings;
     try {

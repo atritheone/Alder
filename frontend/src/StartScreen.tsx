@@ -315,7 +315,7 @@ export default function StartScreen({
   opening?: boolean;
 }) {
   const [mode, setMode] = useState<"home" | "new" | "open">("home");
-  const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
+  const [projects, setProjects] = useState<{ id: string; name: string; filename?: string }[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const file = useRef<HTMLInputElement>(null);
@@ -362,7 +362,7 @@ export default function StartScreen({
     if (mode === "open")
       void run(async () =>
         setProjects(
-          (await api<{ projects: typeof projects }>("/api/projects")).projects,
+          (await api<{ projects: typeof projects }>("/api/projects?openList=true")).projects,
         ),
       );
   }, [mode]);
@@ -408,7 +408,7 @@ export default function StartScreen({
                 }
               >
                 <FolderOpen size={16} />
-                {p.name}
+                {p.filename || p.name}
               </button>
             ))}
           </section>
