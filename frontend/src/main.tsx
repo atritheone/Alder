@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import Startup from "./Startup";
+import ChromeReaderSetup from "./ChromeReaderSetup";
 import "./styles.css";
 import "./controls.css";
 if (new URLSearchParams(location.search).has("publication")) {
@@ -11,5 +12,6 @@ if (new URLSearchParams(location.search).has("publication")) {
   createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
       <Startup />
+      <ChromeReaderSetup />
     </React.StrictMode>,
   );

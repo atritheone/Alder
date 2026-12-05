@@ -105,7 +105,7 @@ Local CPU narration can take time, especially in a virtual
 machine. The Windows and Linux installation path does not currently install CUDA
 GPU support; Mac acceleration has not yet been validated.
 
-Use [Read with Alder](docs/chrome-reader.md) to listen to selected text or start
+Use the [Alder Chrome extension](docs/chrome-reader.md) to listen to selected text or start
 from a word on a webpage. Chrome can load the extension directly from Alder’s
 local folder.
 

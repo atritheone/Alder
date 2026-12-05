@@ -227,21 +227,9 @@ async function disableChromeReader() {
     chromeReader = undefined;
     await closeReader?.();
     await dialog.showMessageBox({ message: "Alder’s Chrome connector is disabled.",
-      detail: "You can remove Read with Alder from chrome://extensions." });
+      detail: "You can remove Alder from chrome://extensions." });
   } catch (error) {
     dialog.showErrorBox("Could not disable Chrome Reader", String(error));
-  }
-}
-async function showChromeReaderSetup() {
-  try {
-    const folder = await setUpChromeReader();
-    await dialog.showMessageBox({
-      title: "Read with Alder in Chrome",
-      message: "Alder’s Chrome reader is ready to load.",
-      detail: `In chrome://extensions, enable Developer mode and choose Load unpacked. Select this folder:\n\n${folder}`,
-    });
-  } catch (error) {
-    dialog.showErrorBox("Could not set up Chrome Reader", String(error));
   }
 }
 const trusted = (event: Electron.IpcMainInvokeEvent) => {
@@ -434,7 +422,6 @@ async function registerProtocols() {
 function registerIPC() {
   ipcMain.handle("alder:chrome-reader-setup", (event) => {
     trusted(event);
-    if (!hiddenTestMode) throw new Error("Use File → Set up Chrome Reader.");
     return setUpChromeReader();
   });
   ipcMain.handle("alder:ready", async (event) => {
@@ -557,7 +544,7 @@ function registerIPC() {
           const submenu = buildItems(group.items);
           if (group.label === "File")
             submenu.push({ type: "separator" },
-              { label: "Set up Chrome Reader…", click: () => void showChromeReaderSetup() },
+              { label: "Set up Chrome Reader…", click: () => command("chrome-reader-setup") },
               { label: "Disable Chrome Reader", click: () => void disableChromeReader() },
               { role: "quit" });
           if (group.label === "Edit")
@@ -1130,7 +1117,7 @@ function setMenu() {
             },
             { label: "Export", click: () => command("export") },
             { type: "separator" },
-            { label: "Set up Chrome Reader…", click: () => void showChromeReaderSetup() },
+            { label: "Set up Chrome Reader…", click: () => command("chrome-reader-setup") },
             { label: "Disable Chrome Reader", click: () => void disableChromeReader() },
             { role: "quit" },
           ],

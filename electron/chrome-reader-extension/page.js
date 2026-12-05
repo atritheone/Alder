@@ -1,3 +1,5 @@
+import { readingInk } from "../../frontend/src/readingInk";
+
 (() => {
   if (globalThis.alderReaderLoaded) return;
   globalThis.alderReaderLoaded = true;
@@ -6,13 +8,16 @@
   const highlightName = "alder-current-word";
   const readableName = "alder-readable-text";
   const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
-  let active, armed, snapshot, controls, observer, readable;
+  let active, armed, snapshot, controls, observer, readable, hovered;
+  let anchor, anchorResize, positionFrame, previousWord, inkLayer, animation;
+  const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const tinted = new Map();
   let passage = 0;
   let lastScroll = -Infinity, followingScroll = -Infinity, pointer;
 
   function clear() {
     CSS.highlights.delete(highlightName);
+    animation?.clear();
   }
   function visible(node) {
     const parent = node.parentElement;
@@ -53,6 +58,7 @@
           for (const node of record.addedNodes) if (node.isConnected) tintTree(node);
         } else tintTree(record.target);
       }
+      queuePosition();
     });
     observer.observe(document.body, {
       childList: true, characterData: true, subtree: true, attributes: true,
@@ -61,32 +67,49 @@
   }
   function disable() {
     armed = null;
+    setCursorTarget(null);
     observer?.disconnect();
     tinted.clear();
     readable = undefined;
     CSS.highlights.delete(readableName);
   }
+  function positionControls() {
+    positionFrame = undefined;
+    if (!controls) return;
+    const rect = anchor?.startContainer.isConnected && anchor.getClientRects()[0];
+    const shown = rect && rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth;
+    controls.style.visibility = shown ? "visible" : "hidden";
+    if (!shown) return;
+    controls.style.left = `${Math.max(0, Math.min(rect.left, innerWidth - controls.offsetWidth))}px`;
+    controls.style.top = `${rect.top - 4}px`;
+  }
+  function queuePosition() {
+    if (controls && positionFrame === undefined) positionFrame = requestAnimationFrame(positionControls);
+  }
   function playback(state) {
     if (!state) {
       controls?.remove();
       controls = undefined;
+      anchorResize?.disconnect();
       return;
     }
+    if (!anchor) return;
     if (!controls) {
       controls = document.createElement("div");
       controls.dataset.alderReaderControls = "";
-      Object.assign(controls.style, { position: "fixed", bottom: "18px", right: "18px", zIndex: "2147483647" });
       const shadow = controls.attachShadow({ mode: "open" });
       const sheet = new CSSStyleSheet();
       sheet.replaceSync(`
-        :host { color-scheme: light dark; }
-        div { display: flex; gap: 6px; align-items: center; padding: 6px;
-          background: Canvas; color: CanvasText; border: 1px solid GrayText;
-          border-radius: 10px; box-shadow: 0 2px 12px #0003; font: 14px system-ui; }
-        button { border: 0; border-radius: 6px; padding: 7px 12px; cursor: pointer;
-          color: ButtonText; background: ButtonFace; font: inherit; }
-        button:first-child { background: #1c584a; color: white; }
-        button:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+        :host { all: initial; position: fixed; transform: translateY(-100%);
+          z-index: 2147483647; color-scheme: light; }
+        div { display: flex; gap: 4px; align-items: center; padding: 3px;
+          background: #b1b1b1; color: #292929; border: 1px solid #888;
+          border-radius: 2px; box-shadow: 0 2px 6px #0003; font: 12px Aptos, system-ui, Arial, sans-serif; }
+        button { min-height: 24px; padding: 2px 8px; border: 1px solid #828282;
+          border-radius: 2px; cursor: pointer; color: inherit; background: #c9c9c9; font: inherit; }
+        button:first-child { min-width: 50px; }
+        button:hover { background: #dbdbdb; border-color: #5a5a5a; }
+        button:focus-visible { outline: 2px solid #5d5d5d; outline-offset: 1px; }
       `);
       shadow.adoptedStyleSheets = [sheet];
       const toolbar = document.createElement("div");
@@ -103,8 +126,11 @@
       }
       shadow.append(toolbar);
       document.body.append(controls);
+      anchorResize ??= new ResizeObserver(queuePosition);
+      anchorResize.observe(anchor.startContainer.parentElement.closest(blocks) || anchor.startContainer.parentElement);
     }
     controls.shadowRoot.querySelector("button").textContent = state;
+    positionControls();
   }
   function projection(range) {
     const root = range.commonAncestorContainer;
@@ -158,14 +184,34 @@
       const boundary = text.findLastIndex(char => /\s/u.test(char));
       if (boundary > 0) text.length = points.length = boundary;
     }
-    return { text: text.join("").trimEnd(), points, truncated };
+    return { text: text.join("").trimEnd(), characters: text, points, truncated };
+  }
+  function pageRange(start, end) {
+    const first = snapshot.points[start], last = snapshot.points[end - 1];
+    if (!first?.node.isConnected || !last?.node.isConnected ||
+        first.start >= first.node.length || last.end > last.node.length) return;
+    const range = document.createRange();
+    range.setStart(first.node, first.start);
+    range.setEnd(last.node, last.end);
+    return range;
   }
   function deliver(port, range) {
     snapshot = projection(range);
     passage++;
+    previousWord = undefined;
+    anchor = undefined;
     clear();
     if (!snapshot.text.trim()) port.postMessage({ type: "error", message: "Choose visible text in the page." });
-    else port.postMessage({ type: "text", text: snapshot.text, truncated: snapshot.truncated, passage });
+    else {
+      for (const word of segmenter.segment(snapshot.text)) {
+        if (!word.isWordLike) continue;
+        const start = Array.from(snapshot.text.slice(0, word.index)).length;
+        anchor = pageRange(start, start + Array.from(word.segment).length);
+        break;
+      }
+      anchor ||= pageRange(0, 1);
+      port.postMessage({ type: "text", text: snapshot.text, truncated: snapshot.truncated, passage });
+    }
   }
   function wordStart(node, offset) {
     const root = node.parentElement.closest(blocks) || node.parentElement;
@@ -192,18 +238,30 @@
     const part = parts.find(item => item.start >= distance);
     return { node: part.node, offset: part.offset + part.start - distance };
   }
-  function click(event) {
-    if (!armed || !event.isTrusted || event.button !== 0 || event.ctrlKey || event.metaKey ||
-        event.altKey || event.shiftKey || !(event.target instanceof Element) ||
+  function readableHit(event) {
+    if (!armed || !event.isTrusted || !(event.target instanceof Element) ||
         event.target.closest(ignored + ",[data-alder-reader-controls]")) return;
-    if (pointer && Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 6) return;
     const caret = document.caretRangeFromPoint(event.clientX, event.clientY);
     const node = caret?.startContainer;
     if (node?.nodeType !== Node.TEXT_NODE || !node.data.trim() || !visible(node)) return;
     const hit = document.createRange();
-    hit.selectNodeContents(node);
-    if (![...hit.getClientRects()].some(rect => event.clientX >= rect.left && event.clientX <= rect.right &&
-        event.clientY >= rect.top && event.clientY <= rect.bottom)) return;
+    hit.setStart(node, Math.max(0, caret.startOffset - 1));
+    hit.setEnd(node, Math.min(node.length, caret.startOffset + 1));
+    if ([...hit.getClientRects()].some(rect => event.clientX >= rect.left && event.clientX <= rect.right &&
+        event.clientY >= rect.top && event.clientY <= rect.bottom)) return caret;
+  }
+  function setCursorTarget(target) {
+    if (target === hovered) return;
+    hovered?.removeAttribute("data-alder-reader-hover");
+    hovered = target;
+    hovered?.setAttribute("data-alder-reader-hover", "");
+  }
+  function click(event) {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+        (pointer && Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 6)) return;
+    const caret = readableHit(event);
+    if (!caret) return;
+    const node = caret.startContainer;
     event.preventDefault();
     event.stopImmediatePropagation();
     const end = node.parentElement.closest("article,main,[role=main]") || document.body;
@@ -213,6 +271,12 @@
     range.setStart(start.node, start.offset);
     deliver(armed, range);
   }
+  document.addEventListener("pointermove", event => {
+    if (armed) setCursorTarget(readableHit(event) ? event.target : null);
+  }, { capture: true, passive: true });
+  document.addEventListener("pointerout", event => {
+    if (!event.relatedTarget) setCursorTarget(null);
+  }, true);
   document.addEventListener("pointerdown", event => {
     pointer = { x: event.clientX, y: event.clientY };
   }, true);
@@ -225,19 +289,56 @@
   }, true);
   document.addEventListener("scroll", () => {
     if (performance.now() - followingScroll > 650) lastScroll = performance.now();
+    resetLayout();
   }, { capture: true, passive: true });
+  window.addEventListener("resize", resetLayout, { passive: true });
+  document.fonts.addEventListener("loadingdone", resetLayout);
+  motion.addEventListener("change", resetLayout);
+
+  function resetLayout() {
+    previousWord = undefined;
+    animation?.clear();
+    queuePosition();
+  }
+  function animateWord(range, bounds, start, end) {
+    if (motion.matches) return;
+    const rects = [...range.getClientRects()].filter(rect => rect.width && rect.height);
+    if (!rects.length || rects.some(rect => Math.abs(rect.top - rects[0].top) > bounds.height * 0.4)) {
+      resetLayout();
+      return;
+    }
+    if (!inkLayer) {
+      inkLayer = document.createElement("div");
+      inkLayer.dataset.alderReaderInk = "";
+      inkLayer.setAttribute("aria-hidden", "true");
+      const release = document.createElement("span"), ink = document.createElement("span");
+      inkLayer.append(release, ink);
+      document.body.append(inkLayer);
+      animation = readingInk(ink, release);
+    }
+    // Keep the live text and its solid CSS highlight visible through the ink.
+    const { left, top, right, bottom } = bounds;
+    const outer = "0 0, 100% 0, 100% 100%, 0 100%, 0 0";
+    inkLayer.style.clipPath = `polygon(evenodd, ${outer}, ${left}px ${top}px, ${right}px ${top}px, ${right}px ${bottom}px, ${left}px ${bottom}px, ${left}px ${top}px)`;
+    const time = performance.now();
+    const old = previousWord;
+    const continuous = old && time - old.time < 1600 && start >= old.end && start - old.end <= 8 &&
+      !/\S/u.test(snapshot.characters.slice(old.end, start).join(""));
+    animation.draw(bounds, continuous ? { box: old.box, elapsed: time - old.time } : undefined);
+    previousWord = { box: bounds, end, time };
+  }
 
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name !== "alder-page-reader" || port.sender?.id !== chrome.runtime.id) return;
     active?.disconnect();
     active = port;
     disable();
-    snapshot = undefined;
+    snapshot = anchor = previousWord = undefined;
     clear();
     playback(null);
     port.onDisconnect.addListener(() => {
       if (active !== port) return;
-      active = snapshot = null;
+      active = snapshot = anchor = previousWord = null;
       disable();
       clear();
       playback(null);
@@ -260,16 +361,8 @@
       } else if (message.type === "playback") {
         playback(message.button);
       } else if (message.type === "word" && snapshot && message.passage === passage) {
-        const first = snapshot.points[message.start], last = snapshot.points[message.end - 1];
-        if (!first?.node.isConnected || !last?.node.isConnected ||
-            first.start >= first.node.length || last.end > last.node.length) {
-          clear();
-          return;
-        }
-        const range = document.createRange();
-        range.setStart(first.node, first.start);
-        range.setEnd(last.node, last.end);
-        if (range.toString().replace(/\s+/gu, " ") !== message.text) {
+        const range = pageRange(message.start, message.end);
+        if (!range || range.toString().replace(/\s+/gu, " ") !== message.text) {
           clear();
           return;
         }
@@ -277,10 +370,11 @@
         highlight.priority = 1;
         CSS.highlights.set(highlightName, highlight);
         const bounds = range.getBoundingClientRect();
+        animateWord(range, bounds, message.start, message.end);
         if (message.follow && performance.now() - lastScroll > 1800 &&
             (bounds.top < 18 || bounds.bottom > innerHeight - 40 || bounds.left < 0 || bounds.right > innerWidth)) {
           followingScroll = performance.now();
-          first.node.parentElement.scrollIntoView({
+          range.startContainer.parentElement.scrollIntoView({
             block: "center", inline: "nearest",
             behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
           });

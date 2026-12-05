@@ -12,7 +12,7 @@ import { closeTestDesktop } from "./close-test-desktop.mjs";
 const fixture = await fs.mkdtemp(path.join(os.tmpdir(), "alder-chrome-reader-"));
 const data = path.join(fixture, "data");
 const hostName = `org.alder.reader.test${randomBytes(8).toString("hex")}`;
-const article = "<article><p>Read this:</p><p id='paragraph'><strong>Al</strong>der reads these words aloud. Every sentence stays visible as the voice continues reading the rest of the passage.</p></article>";
+const article = "<article style='margin-top:80px'><p>Read this:</p><p id='paragraph'><strong>Al</strong>der reads these words aloud. Every sentence stays visible as the voice continues reading the rest of the passage.</p></article>";
 const server = createServer((_req, res) => res.writeHead(200, { "Content-Type": "text/html" }).end(article));
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const webpage = `http://127.0.0.1:${server.address().port}/`;
@@ -30,7 +30,23 @@ try {
     env: { ...process.env, ALDER_DATA_DIR: data },
   });
   const desktop = await app.firstWindow();
-  extension = await desktop.evaluate(() => window.alder.setupChromeReader());
+  await desktop.getByRole("button", { name: "Open", exact: true }).waitFor();
+  await app.evaluate(({ BrowserWindow, ipcMain }) => {
+    // Capture the fixture's copy action without changing the user's clipboard.
+    ipcMain.removeHandler("alder:clipboard-write-text");
+    ipcMain.handle("alder:clipboard-write-text", (_event, value) => { globalThis.readerCopiedPath = value; });
+    BrowserWindow.getAllWindows()[0].webContents.send("alder:command", "chrome-reader-setup");
+  });
+  const setup = desktop.getByRole("dialog", { name: "Set up Chrome Reader" });
+  const folder = setup.getByRole("textbox", { name: "Extension folder" });
+  await expect(folder).toHaveValue(path.join(data, "chrome-reader", "extension"));
+  extension = await folder.inputValue();
+  await folder.selectText();
+  expect(await folder.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd))).toBe(extension);
+  await setup.getByRole("button", { name: "Copy path" }).click();
+  await expect(setup.getByRole("status")).toHaveText("Path copied.");
+  expect(await app.evaluate(() => globalThis.readerCopiedPath)).toBe(extension);
+  await setup.getByRole("button", { name: "Close" }).click();
   host = path.join(path.dirname(extension), "host.py");
   const launcher = await fs.readFile(path.join(path.dirname(extension), port), "utf8");
   python = process.env.ALDER_TEST_PYTHON || (process.platform === "win32" ? /^"([^"]+)" -I -B/m.exec(launcher)[1] : "python3");
@@ -47,6 +63,10 @@ try {
   await fs.cp(extension, browserExtension, { recursive: true });
   const manifestPath = path.join(browserExtension, "manifest.json");
   const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  expect(manifest.name).toBe("Alder");
+  expect(await fs.readFile(path.join(browserExtension, manifest.action.default_icon))).toEqual(
+    await fs.readFile("frontend/public/branding/alder-icon.png"),
+  );
   manifest.host_permissions = ["http://127.0.0.1/*"];
   await fs.writeFile(manifestPath, JSON.stringify(manifest));
   const panelPath = path.join(browserExtension, "panel.js");
@@ -65,6 +85,9 @@ try {
   const panel = await chrome.newPage();
   panel.on("pageerror", error => console.error(error));
   await panel.goto(new URL("panel.html", worker.url()).href);
+  await expect(panel).toHaveTitle("Alder");
+  await expect(panel.locator(".titlebar")).toHaveCSS("background-color", "rgb(41, 41, 41)");
+  expect(await panel.locator(".titlebar img").evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true);
   try {
     await expect(panel.locator("#connection")).toHaveText(`Alder connected · ${platform}`, { timeout: 5500 });
   } catch (error) {
@@ -73,6 +96,17 @@ try {
     throw error;
   }
   await expect.poll(() => web.evaluate(() => CSS.highlights.get("alder-readable-text")?.size)).toBe(3);
+  const opener = await web.evaluate(() => {
+    const range = document.createRange();
+    range.setStart(document.querySelector("p").firstChild, 0);
+    range.setEnd(document.querySelector("p").firstChild, 4);
+    const rect = range.getBoundingClientRect();
+    return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+  });
+  await web.mouse.move(opener.x + opener.width / 2, opener.y + opener.height / 2);
+  await expect(web.locator("p").first()).toHaveCSS("cursor", "pointer");
+  await web.mouse.move(opener.x + opener.width + 300, opener.y + opener.height / 2);
+  await expect(web.locator("p").first()).not.toHaveCSS("cursor", "pointer");
   await web.evaluate(() => {
     const selection = window.getSelection();
     const range = document.createRange();
@@ -80,10 +114,13 @@ try {
     selection.removeAllRanges();
     selection.addRange(range);
     window.readerWords = [];
+    window.readerAnimated = false;
     window.setInterval(() => {
       const highlight = CSS.highlights.get("alder-current-word");
       const text = highlight && [...highlight][0]?.toString();
       if (text && window.readerWords.at(-1) !== text) window.readerWords.push(text);
+      if (document.querySelector("[data-alder-reader-ink]")?.getAnimations({ subtree: true }).length)
+        window.readerAnimated = true;
     }, 20);
   });
   const voiceId = process.env.ALDER_TEST_READER_VOICE || "default";
@@ -95,6 +132,10 @@ try {
     await panel.getByRole("button", { name: "Play", exact: true }).click();
   await expect.poll(() => web.evaluate(() => window.readerWords), { timeout: 20000 }).toContain("Read");
   const controls = web.getByRole("group", { name: "Read with Alder" });
+  const initialControls = await controls.boundingBox();
+  expect(Math.abs(initialControls.x - opener.x)).toBeLessThan(2);
+  expect(opener.y - (initialControls.y + initialControls.height)).toBeGreaterThan(0);
+  expect(opener.y - (initialControls.y + initialControls.height)).toBeLessThan(8);
   await controls.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(panel.locator("#status")).toHaveText("Paused.");
   expect(await web.evaluate(() => CSS.highlights.get("alder-readable-text").size)).toBe(3);
@@ -105,6 +146,8 @@ try {
     throw error;
   }
   await expect.poll(() => web.evaluate(() => window.readerWords), { timeout: 20000 }).toContain("Alder");
+  await expect.poll(() => web.evaluate(() => window.readerAnimated)).toBe(true);
+  expect(await controls.boundingBox()).toEqual(initialControls);
   expect(await web.evaluate(() => {
     const paragraph = document.getElementById("paragraph");
     const spoken = getComputedStyle(paragraph, "::highlight(alder-current-word)");
@@ -131,6 +174,7 @@ try {
   if (await panel.getByRole("button", { name: "Play", exact: true }).isVisible())
     await panel.getByRole("button", { name: "Play", exact: true }).click();
   await expect.poll(() => web.evaluate(() => window.readerWords[0])).toBe("Every");
+  expect((await controls.boundingBox()).x).toBeGreaterThan(initialControls.x + 10);
   await controls.getByRole("button", { name: "Stop", exact: true }).click();
   await expect.poll(() => web.evaluate(() => CSS.highlights.has("alder-current-word"))).toBe(false);
   console.log("Jumping to tinted text during playback and Stop passed through Chrome’s native connector.");

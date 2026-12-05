@@ -429,6 +429,7 @@ declare global {
       ) => Promise<void>;
       readClipboard?: () => Promise<string>;
       writeClipboard?: (text: string) => Promise<void>;
+      setupChromeReader: () => Promise<string>;
       readClipboardContent?: () => Promise<{ text: string; html: string }>;
       printProof?: (
         resource: string,

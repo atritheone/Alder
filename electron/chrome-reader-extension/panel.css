@@ -1,14 +1,42 @@
-:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-body { margin: 0; background: light-dark(#f6f3eb, #211e18); color: light-dark(#22251e, #f3eee2); }
-main { max-width: 35rem; margin: auto; padding: 1.25rem; }
-header { padding-bottom: 1rem; }
-h1 { font-size: 1.35rem; margin: 0 0 .4rem; }
-p { margin: .35rem 0; font-size: .92rem; }
-button, select { font: inherit; padding: .5rem .65rem; border: 1px solid #888; border-radius: .35rem; }
-:focus-visible { outline: 2px solid #589880; outline-offset: 2px; }
-#voice { display: block; width: 100%; margin-top: .3rem; }
-.actions, .controls { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; margin-top: 1rem; }
-.primary { color: #fff; background: #294b3e; border-color: #294b3e; }
-button:disabled { opacity: .48; }
-.follow { display: block; margin: .95rem 0; }
-#status { min-height: 2.5em; }
+:root {
+  color-scheme: light;
+  font: 13px Aptos, system-ui, Arial, sans-serif;
+  color: #272727;
+  background: #e1e1e1;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.titlebar {
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+  background: #292929;
+  color: #ebebeb;
+}
+.titlebar img { object-fit: contain; }
+h1 { margin: 0; font-size: 13px; font-weight: 600; }
+main { max-width: 35rem; margin: auto; padding: 14px; }
+p { line-height: 1.5; }
+#connection { margin: 0 0 14px; color: #464646; }
+#status { margin: 12px 0 0; min-height: 2.5em; color: #464646; }
+button, select, input { font: inherit; color: inherit; }
+button {
+  min-height: 27px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: #d2d2d2; }
+button:disabled { opacity: 0.42; cursor: default; }
+select { min-height: 27px; border: 1px solid #898989; border-radius: 1px; padding: 2px 5px; background: #dfdfdf; }
+:focus-visible { outline: 2px solid #5d5d5d; outline-offset: 1px; }
+#voice { display: block; width: 100%; margin-top: 4px; }
+.actions, .controls { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-top: 10px; }
+.controls { border-block: 1px solid #a9a9a9; background: #cecece; padding: 5px; }
+.controls label { display: flex; gap: 5px; align-items: center; }
+.follow { display: flex; align-items: center; gap: 6px; margin: 12px 0 0; }
+.follow input { margin: 0; accent-color: #666; }

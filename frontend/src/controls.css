@@ -98,3 +98,13 @@ body .chapter-entry.selected {
   white-space: nowrap;
   margin-left: 8px;
 }
+.chrome-reader-setup {
+  width: min(490px, calc(100vw - 36px));
+  padding: 0;
+}
+.chrome-reader-setup:not([open]) {
+  display: none;
+}
+.chrome-reader-setup::backdrop {
+  background: #0005;
+}

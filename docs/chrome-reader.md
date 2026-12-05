@@ -1,15 +1,16 @@
-# Read with Alder in Chrome
+# Alder in Chrome
 
-Read with Alder uses the voices available in your desktop copy of Alder. It
+The Chrome extension uses the voices available in your desktop copy of Alder. It
 highlights the word being spoken in the page and can scroll it into view.
 
 ## Set up
 
 1. Open Alder and choose **File → Set up Chrome Reader…**. Alder shows the
    path to the unpacked extension and registers a connector for your account.
+   Select the path or use **Copy path**.
 2. In Chrome, open `chrome://extensions`, enable **Developer mode**, then
    choose **Load unpacked** and select the folder Alder showed. You can pin
-   **Read with Alder** from Chrome’s Extensions menu.
+   **Alder** from Chrome’s Extensions menu.
 3. Keep Alder running while you listen. Click the extension icon on the
    webpage you want to read. The side panel shows which OS Alder is running on.
 
@@ -21,14 +22,16 @@ policies can restrict loading unpacked extensions or local connectors.
 ## Listen
 
 - Opening the reader lightly tints readable text on the page. Select a voice
-  in the side panel and click any tinted word to read from there. The spoken
-  word uses Alder’s reading highlight. The rest of the text stays tinted and
+  in the side panel and click any tinted word to read from there. The cursor
+  changes to a hand over readable text. The spoken word uses Alder’s animated
+  highlight. The rest of the text stays tinted and
   clickable during playback, so you can jump to another passage. Press Escape
   to turn off click-to-read, and choose **Read from here** to turn it on again.
 - To read a specific passage, select it on the page and choose **Read selection**.
-- Use **Pause**, **Play**, and **Stop** on the webpage while reading. **Play**
-  resumes from the same spot. The side panel also offers playback controls and
-  speed. Turn off **Follow on page** to keep the highlight and scroll yourself.
+- **Pause** and **Stop** appear above the first word of the passage and stay
+  anchored there as you read. **Pause** becomes **Play**, which resumes from the
+  same spot. The side panel also offers playback controls and speed. Turn off
+  **Follow on page** to keep the highlight and scroll yourself.
   Closing the side panel ends the reading and removes the tints.
 
 The reader works on visible text in the main webpage. Chrome’s internal pages
@@ -43,5 +46,5 @@ the project list and narration library. Chrome saves your voice, speed, and
 follow preferences in its extension storage.
 
 Choose **File → Disable Chrome Reader** in Alder to unregister the connector
-and end browser playback. Remove **Read with Alder** in `chrome://extensions`
+and end browser playback. Remove **Alder** in `chrome://extensions`
 to remove the extension from Chrome.

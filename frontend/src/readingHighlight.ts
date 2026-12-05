@@ -5,9 +5,9 @@ import { projectedRange, projectText } from "./textProjection";
 import type { ReadingRange } from "./speechText";
 import { documentNotes } from "./documentNotes";
 import { noteReadingRanges } from "./noteReading";
+import { readingInk, type WordBox } from "./readingInk";
 
 let highlightSerial = 0;
-type WordBox = { left: number; right: number; top: number; height: number };
 
 /** Find actual upcoming text lines, skipping blank paragraphs and page spacers. */
 function lookaheadBottom(
@@ -143,8 +143,7 @@ export function readingHighlight(
       noteStyle.textContent = `::highlight(${noteHighlight}) { background-color:#e5c59a; color:#111; }`;
       document.head.append(noteStyle);
       const registry = (CSS as any).highlights;
-      let arrival: Animation | undefined;
-      let departure: Animation | undefined;
+      const animation = readingInk(ink, release);
       let previous: {
         box: WordBox;
         end: number;
@@ -155,10 +154,7 @@ export function readingHighlight(
       let last = cache;
       let wasVisible = false;
       const clear = () => {
-        arrival?.cancel();
-        departure?.cancel();
-        arrival = departure = undefined;
-        ink.style.opacity = "0";
+        animation.clear();
         registry?.delete(noteHighlight);
         host.classList.remove("reading-ink-active");
       };
@@ -353,25 +349,7 @@ export function readingHighlight(
                 !/\S/.test(
                   projectText(next.doc).text.slice(old.end, next.start),
                 ));
-          const sameLine =
-            continuous &&
-            Math.abs(target.top - old.box.top) < target.height * 0.4;
-          const forward =
-            sameLine &&
-            target.left >= old.box.right - 1 &&
-            target.left - old.box.right < target.height * 1.5;
-          const backward =
-            sameLine &&
-            target.right <= old.box.left + 1 &&
-            old.box.left - target.right < target.height * 1.5;
-          const hadInk = host.classList.contains("reading-ink-active");
-          // One read at the boundary lets very fast speech release the actual
-          // visible surface, even when its preceding handover is unfinished.
-          const departing =
-            hadInk && continuous ? box(ink.getBoundingClientRect()) : null;
-          arrival?.cancel();
-          departure?.cancel();
-          arrival = departure = undefined;
+          animation.draw(target, continuous ? { box: old.box, elapsed: time - old.time } : undefined, box);
           previous = {
             box: target,
             end: next.end,
@@ -379,95 +357,8 @@ export function readingHighlight(
             doc: next.doc,
             note: next.note,
           };
-          const place = (element: HTMLElement, bounds: WordBox) => {
-            element.style.left = `${bounds.left}px`;
-            element.style.top = `${bounds.top}px`;
-            element.style.width = `${bounds.right - bounds.left}px`;
-            element.style.height = `${bounds.height}px`;
-          };
-          place(ink, target);
-          ink.style.opacity = "1";
           host.classList.add("reading-ink-active");
           registry?.delete(noteHighlight);
-          // No tween ever delays the current word. The incoming ink starts
-          // slightly outside its bounds and settles inward, covering it fully.
-          const width = target.right - target.left;
-          const duration = continuous
-            ? Math.min(240, Math.max(95, (time - old.time) * 0.7))
-            : 130;
-          const timing = {
-            duration,
-            easing: "cubic-bezier(0.25, 0.72, 0.25, 1)",
-          };
-          if ((forward || backward) && width > 0) {
-            const extension = Math.min(30, target.height * 1.3, width * 0.6);
-            ink.style.transformOrigin = forward
-              ? "right center"
-              : "left center";
-            arrival = ink.animate(
-              [
-                { transform: `scaleX(${1 + extension / width})` },
-                { transform: "scaleX(1)" },
-              ],
-              timing,
-            );
-            if (departing) {
-              // A feathered connection releases toward the new word. Its
-              // opacity never competes with the fully filled current word.
-              const edge = forward ? target.left : target.right;
-              const released = {
-                ...departing,
-                left: forward ? departing.left : edge,
-                right: forward ? edge : departing.right,
-              };
-              if (released.right > released.left) {
-                place(release, released);
-                release.style.transformOrigin = forward
-                  ? "right center"
-                  : "left center";
-                release.style.backgroundColor = "transparent";
-                release.style.backgroundImage = forward
-                  ? "linear-gradient(to right, transparent, #e5c59a 72%)"
-                  : "linear-gradient(to left, transparent, #e5c59a 72%)";
-                departure = release.animate(
-                  [
-                    { transform: "scaleX(1)", opacity: 0.48 },
-                    { transform: "scaleX(0.04)", opacity: 0 },
-                  ],
-                  timing,
-                );
-              }
-            }
-          } else if (
-            continuous &&
-            Math.abs(target.top - old.box.top) < target.height * 2.5
-          ) {
-            // At line breaks the ink reforms locally; no diagonal travel or
-            // streak through the rest of the document.
-            ink.style.transformOrigin = "center";
-            arrival = ink.animate(
-              [
-                { transform: "scale(1.025, 1.12)" },
-                { transform: "scale(1, 1)" },
-              ],
-              timing,
-            );
-            if (departing) {
-              place(release, departing);
-              release.style.backgroundImage = "none";
-              release.style.backgroundColor = "#e5c59a";
-              release.style.transformOrigin = "center";
-              departure = release.animate(
-                [
-                  { transform: "scaleY(1)", opacity: 0.32 },
-                  { transform: "scaleY(0.8)", opacity: 0 },
-                ],
-                { ...timing, duration: Math.min(140, duration) },
-              );
-            }
-          }
-          // Two bounded layers. All intermediate frames are transform/opacity
-          // on the compositor: no JS loop, layout, or React/editor transaction.
         } catch {
           reset();
         }

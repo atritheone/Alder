@@ -228,7 +228,7 @@ async function onPage(mode, target) {
       if (page !== port) return;
       page = undefined;
       fromHere.hidden = false;
-      stop("The webpage changed. Open Read with Alder again to continue.");
+      stop("The webpage changed. Click the Alder toolbar icon again to continue.");
     });
     if (mode !== "arm") port.postMessage({ type: "arm" });
     port.postMessage({ type: mode });
