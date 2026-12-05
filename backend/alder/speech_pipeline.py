@@ -31,7 +31,7 @@ STOPPED = {"cancelling", "ready", "failed", "cancelled", "interrupted", "needs_r
 class SpeechPipeline(SpeechService):
     staged_narration = True
 
-    def __init__(self, data_dir, project_root, *, policy=None):
+    def __init__(self, data_dir, project_root, *, policy=None, voice_dir=None):
         self.policy=policy
         self._preparations={}
         self._queued = set()
@@ -56,7 +56,7 @@ class SpeechPipeline(SpeechService):
         self._last_work = time.monotonic()
         self._maintenance_at = time.monotonic()
         self._browser_scratch = tempfile.TemporaryDirectory(prefix="alder-browser-audio-")
-        super().__init__(data_dir, project_root)
+        super().__init__(data_dir, project_root, voice_dir=voice_dir)
         self._event_condition = threading.Condition(self._lock)
         self.metrics = SpeechMetrics(self.root)
 
@@ -116,6 +116,27 @@ class SpeechPipeline(SpeechService):
             job["_browserClosed"] = True
             self.cancel(identity)
             self._discard_browser_reading(job)
+
+    def browser_status(self, identity, index, playing_index, speed, mode):
+        """Read just the requested playable section and refresh its scheduling demand."""
+        with self._lock:
+            job = self._jobs.get(identity)
+            if not job or not job.get("_browserReader") or job.get("_browserClosed"):
+                raise ValueError("This reading ended. Choose a passage to start again.")
+            complete = job["status"] == "ready"
+            if not complete and job["status"] in STOPPED:
+                raise RuntimeError(job.get("error") or job.get("message") or "Alder could not read this passage.")
+            chunks = job["chunks"]
+            if not complete and playing_index < len(chunks):
+                previous = self._demand.get(identity, {})
+                if (previous.get("index"), previous.get("speed"), previous.get("mode")) != (playing_index, speed, mode) or time.monotonic() - previous.get("at", 0) >= 5:
+                    self.demand(identity, {"index": playing_index, "speed": speed, "mode": mode})
+            chunk = chunks[index] if index < len(chunks) else None
+            return {
+                "done": complete and chunk is None, "pause": job["settings"]["pauseSeconds"],
+                "chunk": {"id": chunk["id"], "sourceStart": chunk["sourceStart"],
+                          "timings": chunk.get("wordTimings", [])} if chunk and self._eligible(job, chunk) else None,
+            }
 
     def _discard_browser_reading(self, job):
         if not job.get("_browserClosed"):
@@ -303,7 +324,7 @@ class SpeechPipeline(SpeechService):
         checked_future = self._prepared.submit(self._prepare_checker)
         with self._serial:
             result = self._invoke_worker({"operation": "prepare", "voiceHash": voice.get("hash", "default"),
-                                          "referencePath": str(self.root / "voices" / voice_id / "reference.wav") if voice_id != "default" else None}, timeout=90)
+                                          "referencePath": str(self.voice_dir / voice_id / "reference.wav") if voice_id != "default" else None}, timeout=90)
         if not result.get("ok"):
             raise RuntimeError(result.get("error", "Voice preparation failed."))
         checked = checked_future.result()
@@ -332,6 +353,8 @@ class SpeechPipeline(SpeechService):
         if d.get("mode") == "stopped" or time.monotonic() - d.get("at", 0) > 15:
             return False
         current = d.get("index", 0)
+        if job.get("_browserReader") and d.get("mode") == "paused":
+            return index <= current + 1
         if index < current:
             return True
         recent = job["chunks"][max(0, current - 4):current + 8]
@@ -452,7 +475,7 @@ class SpeechPipeline(SpeechService):
                     response = self._invoke_worker({"operation": "generate", "text": chunk["spokenText"], "seed": seed,
                         "settings": job["settings"], "voiceHash": chunk["voiceHash"], "output": str(cache),
                         "cancelPath": str(self._job_directory(job) / "cancel.flag"),
-                        "referencePath": str(self.root / "voices" / chunk["voiceId"] / "reference.wav") if chunk["voiceId"] != "default" else None}, timeout=90)
+                        "referencePath": str(self.voice_dir / chunk["voiceId"] / "reference.wav") if chunk["voiceId"] != "default" else None}, timeout=90)
                     if not response.get("ok"):
                         if response.get("cancelled"):
                             raise InterruptedError("Reading stopped.")

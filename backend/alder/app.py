@@ -899,32 +899,6 @@ def create_app(data_dir: Path | str | None = None, project_root: Path | str | No
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(503, str(exc)) from exc
 
-    @app.post("/api/browser-speech")
-    async def browser_speech(request: Request):
-        if not token:
-            raise HTTPException(403, "Browser reading requires the desktop connection.")
-        data = await body(request)
-        text, voice = data.get("text"), data.get("voiceId")
-        if (not isinstance(text, str) or not text.strip() or len(text) > 16000
-                or not isinstance(voice, str) or not 1 <= len(voice) <= 180):
-            raise ValidationError("Choose an available voice and a passage up to 16,000 characters.")
-        try:
-            return await run_in_threadpool(
-                speech_service().submit,
-                {"id": "browser-reader", "revision": 0},
-                {"text": text, "voiceId": voice, "scope": "selection", "format": "wav",
-                 "interactive": True, "_browserReader": True},
-            )
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-
-    @app.delete("/api/browser-speech/{job_id}")
-    def close_browser_speech(job_id: str):
-        if not token:
-            raise HTTPException(403, "Browser reading requires the desktop connection.")
-        speech_service().close_browser_reading(job_id)
-        return {"ok": True}
-
     @app.get("/api/speech/jobs/{job_id}/events")
     async def speech_events(job_id: str, after: int = Query(0, ge=0), wait: float = Query(20, ge=0, le=20)):
         return await run_in_threadpool(speech_service().events, job_id, after, wait)

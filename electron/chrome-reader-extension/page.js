@@ -1,20 +1,34 @@
 import { readingInk } from "../../frontend/src/readingInk";
+import { pagePlayback } from "./pagePlayback";
 
 (() => {
   if (globalThis.alderReaderLoaded) return;
   globalThis.alderReaderLoaded = true;
   const blocks = "p,li,blockquote,pre,h1,h2,h3,h4,h5,h6,td,th,figcaption,div,section";
   const ignored = "script,style,noscript,template,nav,aside,footer,button,input,select,textarea,[contenteditable]:not([contenteditable=false]),[role=button],[aria-hidden=true],[hidden]";
+  const nonInteractiveText = ignored + ",a[href],[role=link],[role=menuitem],summary,label,[data-alder-reader-controls]";
   const highlightName = "alder-current-word";
   const readableName = "alder-readable-text";
   const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
-  let active, armed, snapshot, controls, observer, readable, hovered;
+  let snapshot, controls, readable, hovered;
   let anchor, anchorResize, positionFrame, previousWord, inkLayer, animation;
   let inkX = 0, inkY = 0;
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const tinted = new Map();
   let passage = 0;
   let lastScroll = -Infinity, followingScroll = -Infinity, pointer;
+  const state = { button: null, status: "" };
+  const player = pagePlayback({
+    message(message) {
+      if (message.type === "clear") clear();
+      else if (snapshot && message.passage === passage) showWord(message);
+    },
+    update(changes) {
+      Object.assign(state, changes);
+      playback();
+      void chrome.runtime.sendMessage({ type: "reader-page-state", ...state }).catch(() => {});
+    },
+  });
 
   function clear() {
     CSS.highlights.delete(highlightName);
@@ -30,7 +44,7 @@ import { readingInk } from "../../frontend/src/readingInk";
     let node = root.nodeType === Node.TEXT_NODE ? root : walker.nextNode();
     while (node) {
       const existing = tinted.get(node);
-      if (removed || !node.data.trim() || node.parentElement?.closest(ignored)) {
+      if (removed || !node.data.trim() || node.parentElement?.closest(nonInteractiveText)) {
         if (existing) {
           readable.delete(existing);
           tinted.delete(node);
@@ -46,13 +60,16 @@ import { readingInk } from "../../frontend/src/readingInk";
       node = walker.nextNode();
     }
   }
-  function enable(port) {
-    if (armed === port) return;
-    armed = port;
+  function enable() {
+    if (readable) return;
+    if (!document.body) {
+      document.addEventListener("DOMContentLoaded", enable, { once: true });
+      return;
+    }
     readable = new Highlight();
     tintTree(document.body);
     CSS.highlights.set(readableName, readable);
-    observer ??= new MutationObserver(records => {
+    const observer = new MutationObserver(records => {
       for (const record of records) {
         if (record.type === "childList") {
           for (const node of record.removedNodes) tintTree(node, true);
@@ -63,16 +80,8 @@ import { readingInk } from "../../frontend/src/readingInk";
     });
     observer.observe(document.body, {
       childList: true, characterData: true, subtree: true, attributes: true,
-      attributeFilter: ["aria-hidden", "contenteditable", "hidden", "role"],
+      attributeFilter: ["aria-hidden", "contenteditable", "hidden", "role", "href"],
     });
-  }
-  function disable() {
-    armed = null;
-    setCursorTarget(null);
-    observer?.disconnect();
-    tinted.clear();
-    readable = undefined;
-    CSS.highlights.delete(readableName);
   }
   function positionControls() {
     positionFrame = undefined;
@@ -92,8 +101,8 @@ import { readingInk } from "../../frontend/src/readingInk";
     button.setAttribute("aria-label", name);
     button.title = name;
   }
-  function playback(state) {
-    if (!state) {
+  function playback() {
+    if (!state.button && !state.status) {
       controls?.remove();
       controls = undefined;
       anchorResize?.disconnect();
@@ -112,6 +121,9 @@ import { readingInk } from "../../frontend/src/readingInk";
         div { display: flex; gap: 4px; align-items: center; padding: 3px;
           background: #b1b1b1; color: #292929; border: 1px solid #888;
           border-radius: 2px; box-shadow: 0 2px 6px #0003; font: 12px Aptos, system-ui, Arial, sans-serif; }
+        [hidden] { display: none !important; }
+        [role=status] { position: absolute; left: 100%; bottom: 0; margin-left: 4px; max-width: 240px;
+          width: max-content; padding: 6px; border-radius: 2px; background: #292929; color: white; }
         button { width: 28px; height: 26px; display: grid; place-items: center; padding: 0; border: 1px solid #828282;
           border-radius: 2px; cursor: pointer; color: inherit; background: #c9c9c9; font: inherit; }
         button::before { content: ""; width: 12px; height: 12px; background: currentColor; }
@@ -130,16 +142,31 @@ import { readingInk } from "../../frontend/src/readingInk";
         button.type = "button";
         playbackGlyph(button, action === "stop" ? "Stop" : "Pause");
         button.addEventListener("click", event => {
-          if (event.isTrusted) active?.postMessage({ type: "control", action });
+          if (!event.isTrusted) return;
+          if (action === "stop") player.stop();
+          else void player.togglePlayback();
         });
         toolbar.append(button);
       }
+      const notice = document.createElement("span");
+      notice.setAttribute("role", "status");
+      toolbar.append(notice);
       shadow.append(toolbar);
       document.body.append(controls);
       anchorResize ??= new ResizeObserver(queuePosition);
       anchorResize.observe(anchor.startContainer.parentElement.closest(blocks) || anchor.startContainer.parentElement);
     }
-    playbackGlyph(controls.shadowRoot.querySelector("button"), state);
+    const [toggle, stop] = controls.shadowRoot.querySelectorAll("button");
+    toggle.hidden = !state.button;
+    if (state.button) playbackGlyph(toggle, state.button);
+    if (state.button) playbackGlyph(stop, "Stop");
+    else {
+      stop.setAttribute("aria-label", "Dismiss");
+      stop.title = "Dismiss";
+    }
+    const notice = controls.shadowRoot.querySelector("[role=status]");
+    notice.textContent = state.status;
+    notice.hidden = !state.status || /^(Reading|Paused)/.test(state.status);
     positionControls();
   }
   function projection(range) {
@@ -205,13 +232,13 @@ import { readingInk } from "../../frontend/src/readingInk";
     range.setEnd(last.node, last.end);
     return range;
   }
-  function deliver(port, range) {
+  function deliver(range) {
     snapshot = projection(range);
     passage++;
     previousWord = undefined;
     anchor = undefined;
     clear();
-    if (!snapshot.text.trim()) port.postMessage({ type: "error", message: "Choose visible text in the page." });
+    if (!snapshot.text.trim()) return false;
     else {
       for (const word of segmenter.segment(snapshot.text)) {
         if (!word.isWordLike) continue;
@@ -220,7 +247,11 @@ import { readingInk } from "../../frontend/src/readingInk";
         break;
       }
       anchor ||= pageRange(0, 1);
-      port.postMessage({ type: "text", text: snapshot.text, truncated: snapshot.truncated, passage });
+      anchorResize?.disconnect();
+      controls?.remove();
+      controls = undefined;
+      void player.readText({ text: snapshot.text, truncated: snapshot.truncated, passage });
+      return true;
     }
   }
   function wordStart(node, offset) {
@@ -249,11 +280,11 @@ import { readingInk } from "../../frontend/src/readingInk";
     return { node: part.node, offset: part.offset + part.start - distance };
   }
   function readableHit(event) {
-    if (!armed || !event.isTrusted || !(event.target instanceof Element) ||
-        event.target.closest(ignored + ",[data-alder-reader-controls]")) return;
+    if (!readable || !event.isTrusted || !(event.target instanceof Element) ||
+        event.target.closest(nonInteractiveText)) return;
     const caret = document.caretRangeFromPoint(event.clientX, event.clientY);
     const node = caret?.startContainer;
-    if (node?.nodeType !== Node.TEXT_NODE || !node.data.trim() || !visible(node)) return;
+    if (node?.nodeType !== Node.TEXT_NODE || !tinted.has(node) || !visible(node)) return;
     const hit = document.createRange();
     hit.setStart(node, Math.max(0, caret.startOffset - 1));
     hit.setEnd(node, Math.min(node.length, caret.startOffset + 1));
@@ -268,6 +299,7 @@ import { readingInk } from "../../frontend/src/readingInk";
   }
   function click(event) {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+        document.getSelection()?.isCollapsed === false ||
         (pointer && Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 6)) return;
     const caret = readableHit(event);
     if (!caret) return;
@@ -279,10 +311,10 @@ import { readingInk } from "../../frontend/src/readingInk";
     range.selectNodeContents(end);
     const start = wordStart(node, caret.startOffset);
     range.setStart(start.node, start.offset);
-    deliver(armed, range);
+    deliver(range);
   }
   document.addEventListener("pointermove", event => {
-    if (armed) setCursorTarget(readableHit(event) ? event.target : null);
+    if (readable) setCursorTarget(readableHit(event) ? event.target : null);
   }, { capture: true, passive: true });
   document.addEventListener("pointerout", event => {
     if (!event.relatedTarget) setCursorTarget(null);
@@ -292,10 +324,7 @@ import { readingInk } from "../../frontend/src/readingInk";
   }, true);
   document.addEventListener("click", click, true);
   document.addEventListener("keydown", (event) => {
-    if (armed && event.isTrusted && event.key === "Escape") {
-      armed.postMessage({ type: "cancelled" });
-      disable();
-    }
+    if ((state.button || state.status) && event.isTrusted && event.key === "Escape") player.stop();
   }, true);
   document.addEventListener("scroll", () => {
     if (performance.now() - followingScroll > 650) lastScroll = performance.now();
@@ -371,58 +400,42 @@ import { readingInk } from "../../frontend/src/readingInk";
     previousWord = { box, end, time, range, parent, dark };
   }
 
-  chrome.runtime.onConnect.addListener((port) => {
-    if (port.name !== "alder-page-reader" || port.sender?.id !== chrome.runtime.id) return;
-    active?.disconnect();
-    active = port;
-    disable();
-    snapshot = anchor = previousWord = undefined;
-    clear();
-    playback(null);
-    port.onDisconnect.addListener(() => {
-      if (active !== port) return;
-      active = snapshot = anchor = previousWord = null;
-      disable();
+  function showWord(message) {
+    const range = pageRange(message.start, message.end);
+    if (!range || range.toString().replace(/\s+/gu, " ") !== message.text) {
       clear();
-      playback(null);
-    });
-    port.onMessage.addListener((message) => {
-      if (active !== port) return;
-      if (message.type === "arm") {
-        clear();
-        enable(port);
-      } else if (message.type === "selection") {
-        const selection = document.getSelection();
-        if (!selection || selection.isCollapsed || !selection.rangeCount)
-          port.postMessage({ type: "error", message: "Select a passage on the page first." });
-        else {
-          deliver(port, selection.getRangeAt(0));
-          selection.removeAllRanges();
-        }
-      } else if (message.type === "clear") {
-        clear();
-      } else if (message.type === "playback") {
-        playback(message.button);
-      } else if (message.type === "word" && snapshot && message.passage === passage) {
-        const range = pageRange(message.start, message.end);
-        if (!range || range.toString().replace(/\s+/gu, " ") !== message.text) {
-          clear();
-          return;
-        }
-        const highlight = new Highlight(range);
-        highlight.priority = 1;
-        CSS.highlights.set(highlightName, highlight);
-        const bounds = range.getBoundingClientRect();
-        animateWord(range, bounds, message.start, message.end);
-        if (message.follow && performance.now() - lastScroll > 1800 &&
-            (bounds.top < 18 || bounds.bottom > innerHeight - 40 || bounds.left < 0 || bounds.right > innerWidth)) {
-          followingScroll = performance.now();
-          range.startContainer.parentElement.scrollIntoView({
-            block: "center", inline: "nearest",
-            behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
-          });
-        }
+      return;
+    }
+    const highlight = new Highlight(range);
+    highlight.priority = 1;
+    CSS.highlights.set(highlightName, highlight);
+    const bounds = range.getBoundingClientRect();
+    animateWord(range, bounds, message.start, message.end);
+    if (message.follow && performance.now() - lastScroll > 1800 &&
+        (bounds.top < 18 || bounds.bottom > innerHeight - 40 || bounds.left < 0 || bounds.right > innerWidth)) {
+      followingScroll = performance.now();
+      range.startContainer.parentElement.scrollIntoView({
+        block: "center", inline: "nearest",
+        behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+      });
+    }
+  }
+
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("panel.html") ||
+        message.type !== "reader-page-command") return;
+    if (message.action === "selection") {
+      const selection = document.getSelection();
+      if (!selection || selection.isCollapsed || !selection.rangeCount || !deliver(selection.getRangeAt(0))) {
+        respond({ ...state, status: "Select a visible passage on the page first." });
+        return;
       }
-    });
+      selection.removeAllRanges();
+    } else if (message.action === "toggle") {
+      void player.togglePlayback();
+    } else if (message.action === "stop") player.stop();
+    respond(state);
   });
+  window.addEventListener("pagehide", () => player.stop());
+  enable();
 })();

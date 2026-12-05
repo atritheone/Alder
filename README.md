@@ -18,7 +18,7 @@
   <a href="#start-writing">Start writing</a> &middot;
   <a href="#listen-to-your-writing">Listen</a> &middot;
   <a href="#install-alder">Install</a> &middot;
-  <a href="#update-to-alder-014">Update to 0.14</a> &middot;
+  <a href="#update-to-alder-015">Update to 0.15</a> &middot;
   <a href="#updates-and-help">Updates and help</a> &middot;
   <a href="LICENCE.md">MIT Licence</a>
 </p>
@@ -111,7 +111,7 @@ local folder.
 
 ## Install Alder
 
-Download **Alder-0.14-source.zip** from [Releases](https://github.com/atritheone/Alder/releases)
+Download your release’s named Alder source ZIP from [Releases](https://github.com/atritheone/Alder/releases)
 and extract it on the machine where you want to use Alder.
 You can ask Codex or another coding agent to install it, or use the commands below
 yourself. You do not need to edit any files, fill in package details, or install
@@ -190,12 +190,12 @@ You do not need a terminal or the repository to open the installed application.
 Keep access to the matching repository version and setup resources for checking,
 repairing, or updating your installation.
 
-## Update to Alder 0.14
+## Update to Alder 0.15
 
-This repository contains **Alder 0.14**. Use **Alder-0.14-source.zip**, the test-free source download,
-from [Releases](https://github.com/atritheone/Alder/releases) for installation and
-updates. It contains the required source, tools, assets, licences and agent
-instructions, without developer tests or test-only dependencies. Extract it and
+This repository contains **Alder 0.15**. For end-user installation and updates,
+use the matching **Alder-0.15-source.zip** once it is published on
+[Releases](https://github.com/atritheone/Alder/releases). It contains the source,
+tools, assets, licences and agent instructions for installation. Extract it and
 open that folder in your coding agent. If you already have Alder, ask:
 
 > Update Alder for me. Follow AGENTS.md and docs/setup/updating.md, preserve my
@@ -206,9 +206,8 @@ backs up your data, runs the update, and verifies the result. You do not need to
 edit files or run terminal commands yourself. Existing verified resources are
 reused, and a compatible previous version is retained for rollback.
 
-The 0.14 update adds a dedicated plain-text editor and file tools, faster startup,
-more efficient document and narration operations, and more conservative local
-sentence revisions. It retains document compatibility 2 from 0.13. Your agent
+Alder 0.15 starts local speech on demand for the Chrome reader, including when
+the desktop app is closed. It retains document compatibility 2 from 0.14. Your agent
 backs up your data and checks compatibility before updating. Updates from older
 compatibility-1 releases still require forward migration; keep the backup.
 
@@ -224,7 +223,7 @@ Alder first. For a first installation, follow [Install Alder](#install-alder).
 
 ## Updates and help
 
-For version 0.14, follow the [update guide](docs/setup/updating.md) or give your
+For version 0.15, follow the [update guide](docs/setup/updating.md) or give your
 agent the request above. Obtain the new release download before updating; setup
 does not fetch or alter your repository for you. Close Alder before maintenance
 and keep backups of your projects. The update scripts include verification, so a

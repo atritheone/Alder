@@ -7,12 +7,9 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 import shlex
 from struct import pack, unpack
 import sys
-import urllib.error
-import urllib.request
 
 HOST = "org.alder.reader"
 MAX_REQUEST = 96 * 1024
@@ -94,33 +91,37 @@ def disable(directory, name=HOST, register=True):
         pass
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
+def browser_reader(directory):
+    try:
+        config = json.loads((directory / "runtime.json").read_text("utf-8"))
+        backend = Path(config["backend"])
+        if not backend.is_absolute() or not (backend / "alder" / "chrome_reader.py").is_file():
+            raise ValueError("Alder backend is missing.")
+        os.environ.update(config.get("environment", {}))
+        os.environ["ALDER_RESOURCES_DIR"] = config["resources"]
+        # Leave room for Chrome and the concurrent recognition worker on CPU.
+        threads = str(min(6, os.cpu_count() or 1))
+        os.environ.setdefault("OMP_NUM_THREADS", threads)
+        os.environ.setdefault("MKL_NUM_THREADS", threads)
+        sys.path.insert(0, str(backend))
+        from alder.chrome_reader import ChromeReader
+        return ChromeReader(Path(config["projectRoot"]), directory.parent)
+    except (ImportError, OSError, KeyError, ValueError, TypeError) as error:
+        raise RuntimeError("Alder’s speech backend is unavailable. Run File → Set up Chrome Reader in the current Alder build.") from error
 
 
-def forward(directory, client, data, opener):
-    details = json.loads((directory / "connection.json").read_text("utf-8"))
-    port, token = details["port"], details["token"]
-    if type(port) is not int or not 1 <= port <= 65535 or not re.fullmatch(r"[a-f0-9]{64}", token):
-        raise ValueError("Invalid desktop connection.")
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/reader",
-        data=json.dumps({"client": client, "data": data}, ensure_ascii=False).encode("utf-8"),
-        headers={"Authorization": token, "Content-Type": "application/json"},
-    )
-    with opener.open(request, timeout=12) as response:
-        body = response.read(MAX_RESPONSE + 1)
-    if len(body) > MAX_RESPONSE:
-        raise ValueError("Alder sent an oversized response.")
-    return body
+def write_reply(stdout, reply):
+    encoded = json.dumps(reply, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+    if len(encoded) > MAX_RESPONSE:
+        encoded = json.dumps({"id": reply["id"], "error": "Alder sent an oversized response."}).encode("utf-8")
+    stdout.write(pack("=I", len(encoded)) + encoded)
+    stdout.flush()
 
 
 def serve(directory, origin, stdin, stdout):
     if origin != f"chrome-extension://{identity(directory)}/":
         return
-    client = secrets.token_hex(16)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    reader = None
     try:
         while prefix := stdin.read(4):
             if len(prefix) != 4:
@@ -131,26 +132,42 @@ def serve(directory, origin, stdin, stdout):
             payload = stdin.read(length)
             if len(payload) != length:
                 return
-            relay_id = None
             try:
                 message = json.loads(payload)
                 relay_id = message["id"]
                 if type(relay_id) is not int or not 1 <= relay_id <= 2**53 - 1:
                     return
-                body = forward(directory, client, message["data"], opener)
-                reply = {"id": relay_id, **json.loads(body)}
-            except (OSError, KeyError, ValueError, TypeError):
-                reply = {"id": relay_id, "error": "Open Alder with Chrome Reader enabled and try again."}
-            encoded = json.dumps(reply, ensure_ascii=False).encode("utf-8")
-            stdout.write(pack("=I", len(encoded)) + encoded)
-            stdout.flush()
+                data = message["data"]
+                if not isinstance(data, dict):
+                    return
+            except (KeyError, ValueError, TypeError):
+                return
+            if data.get("op") == "shutdown":
+                return
+            if not (directory / "enabled").is_file():
+                write_reply(stdout, {"id": relay_id, "error": "Chrome Reader is disabled in Alder."})
+                return
+            try:
+                if data.get("op") == "hello":
+                    result = {"protocol": 2, "platform": sys.platform}
+                else:
+                    client = message.get("client")
+                    if not isinstance(client, str) or not re.fullmatch(r"[a-f0-9]{32}", client):
+                        raise ValueError("Invalid reader session.")
+                    if reader is None:
+                        reader = browser_reader(directory)
+                    result = reader.dispatch(client, data)
+                reply = {"id": relay_id, "result": result}
+            except (RuntimeError, ValueError) as error:
+                reply = {"id": relay_id, "error": str(error)}
+            except (OSError, KeyError):
+                reply = {"id": relay_id, "error": "Alder could not load this speech section."}
+            write_reply(stdout, reply)
     except BrokenPipeError:
         pass
     finally:
-        try:
-            forward(directory, client, {"op": "stop"}, opener)
-        except (OSError, ValueError, KeyError):
-            pass
+        if reader is not None:
+            reader.close()
 
 
 if __name__ == "__main__":
@@ -167,4 +184,7 @@ if __name__ == "__main__":
         else:
             disable(DIRECTORY, args.name, not args.manifest_only)
     elif len(sys.argv) > 1:
-        serve(DIRECTORY, sys.argv[1], sys.stdin.buffer, sys.stdout.buffer)
+        output = sys.stdout.buffer
+        # Reserve Chrome's stdout pipe for framed replies.
+        sys.stdout = sys.stderr
+        serve(DIRECTORY, sys.argv[1], sys.stdin.buffer, output)

@@ -16,7 +16,8 @@ await build({
 const chromeSource = "electron/chrome-reader-extension";
 const chromeOutput = "dist-electron/chrome-reader";
 await mkdir(chromeOutput, { recursive: true });
-const browserEntries = ["panel.js", "page.js"];
+const browserEntries = ["panel.js", "page.js", "audio.js"];
+const bundledModules = ["pagePlayback.js", "readerPlayback.js", "speechConnection.js"];
 await Promise.all([
   build({
     entryPoints: browserEntries.map(name => `${chromeSource}/${name}`),
@@ -25,7 +26,7 @@ await Promise.all([
     target: "chrome116",
     bundle: true,
   }),
-  ...(await readdir(chromeSource)).filter(name => !browserEntries.includes(name))
+  ...(await readdir(chromeSource)).filter(name => !browserEntries.includes(name) && !bundledModules.includes(name))
     .map(name => copyFile(`${chromeSource}/${name}`, `${chromeOutput}/${name}`)),
   copyFile("frontend/public/branding/alder-logo-white.png", `${chromeOutput}/alder-logo-white.png`),
 ]);

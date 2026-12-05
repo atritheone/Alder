@@ -150,12 +150,12 @@ class UpdateTests(unittest.TestCase):
         self.active['fingerprint']=self.fingerprint;write_json(self.install/'active.json',self.active)
         self.assertEqual(self.plan()['status'],'current')
 
-    def test_013_to_014_preserves_previous_installation_during_preflight(self):
-        self.active.update(version='0.13.0',dataCompatibility=2);write_json(self.install/'active.json',self.active)
+    def test_014_to_015_preserves_previous_installation_during_preflight(self):
+        self.active.update(version='0.14.0',dataCompatibility=2);write_json(self.install/'active.json',self.active)
         before=inventory(self.install)
-        plan=self.plan(expected_version='0.14')
-        self.assertEqual(plan['installedRelease'],'0.13')
-        self.assertEqual(plan['repositoryRelease'],'0.14')
+        plan=self.plan(expected_version='0.15')
+        self.assertEqual(plan['installedRelease'],'0.14')
+        self.assertEqual(plan['repositoryRelease'],'0.15')
         self.assertFalse(plan['dataMigration'])
         self.assertTrue(plan['automaticRollbackCompatible'])
         self.assertEqual(plan['status'],'update-available')

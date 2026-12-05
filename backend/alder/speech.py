@@ -275,8 +275,9 @@ def discover_runtime(project_root: Path):
 
 
 class SpeechService:
-    def __init__(self, data_dir: Path, project_root: Path):
+    def __init__(self, data_dir: Path, project_root: Path, *, voice_dir: Path | None = None):
         self.root = Path(data_dir) / "speech"
+        self.voice_dir = Path(voice_dir) if voice_dir is not None else self.root / "voices"
         self.project_root = Path(project_root)
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / "jobs").mkdir(exist_ok=True)
@@ -321,7 +322,7 @@ class SpeechService:
         absent = [dict(v, name=v.get("name", v["id"]), kind="system", system=True, engine=v["provider"],
                        available=False, reason="Not installed on this computer") for v in known.values() if v["id"] not in present]
         result = [{"id": "default", "name": "Default", "kind": "builtin", "engine": "chatterbox-turbo"}, *native, *absent]
-        for path in sorted((self.root / "voices").glob("*/voice.json")):
+        for path in sorted(self.voice_dir.glob("*/voice.json")):
             try:
                 value = json.loads(path.read_text(encoding="utf-8"))
                 if value["id"] == path.parent.name and (path.parent / "reference.wav").is_file():
@@ -329,7 +330,7 @@ class SpeechService:
             except (ValueError, OSError, KeyError):
                 continue
         result = [dict(voice) for voice in result]
-        preferences_path = self.root / "voices" / "library.json"
+        preferences_path = self.voice_dir / "library.json"
         preferences = json.loads(preferences_path.read_text(encoding="utf-8")) if preferences_path.exists() else {}
         for voice in result:
             settings = preferences.get(voice["id"], {})
@@ -346,7 +347,7 @@ class SpeechService:
                 raise ValueError("The removed setting must be true or false.")
             if removed and not voice["removed"] and voice.get("available") is not False and len([v for v in self.voices() if v.get("available") is not False]) <= 1:
                 raise ValueError("Keep at least one voice available in Alder.")
-            path = self.root / "voices" / "library.json"
+            path = self.voice_dir / "library.json"
             preferences = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
             entry = preferences.setdefault(voice_id, {})
             if name is not None:
@@ -366,7 +367,7 @@ class SpeechService:
         if not name:
             raise ValueError("Give the voice a name.")
         voice_id = uuid.uuid4().hex
-        destination = self.root / "voices" / voice_id
+        destination = self.voice_dir / voice_id
         destination.mkdir()
         temporary = destination / "reference.tmp.wav"
         try:
@@ -775,7 +776,7 @@ class SpeechService:
             capabilities = self.capabilities()
             if not capabilities["available"]:
                 raise RuntimeError(capabilities["reason"])
-            response = self._invoke_worker({"operation": "generate", "text": chunk["spokenText"], "voiceId": chunk["voiceId"], "voiceHash": chunk["voiceHash"], "referencePath": str(self.root / "voices" / chunk["voiceId"] / "reference.wav") if chunk["voiceId"] != "default" else None, "seed": chunk["seed"], "settings": job["settings"], "output": str(cached)}, timeout=600)
+            response = self._invoke_worker({"operation": "generate", "text": chunk["spokenText"], "voiceId": chunk["voiceId"], "voiceHash": chunk["voiceHash"], "referencePath": str(self.voice_dir / chunk["voiceId"] / "reference.wav") if chunk["voiceId"] != "default" else None, "seed": chunk["seed"], "settings": job["settings"], "output": str(cached)}, timeout=600)
             if not response.get("ok"):
                 raise RuntimeError(response.get("error", "Speech synthesis failed."))
         info = _wav_info(cached)
@@ -928,7 +929,7 @@ class SpeechService:
                 except (OSError, ValueError, wave.Error, EOFError):
                     pass
                 if not valid_cache:
-                    response = self._invoke_worker({"operation": "generate", "text": chunk["spokenText"], "voiceId": chunk["voiceId"], "voiceHash": chunk["voiceHash"], "referencePath": str(self.root / "voices" / chunk["voiceId"] / "reference.wav") if chunk["voiceId"] != "default" else None, "seed": attempt_seed, "settings": job["settings"], "output": str(retry_cache)}, timeout=600)
+                    response = self._invoke_worker({"operation": "generate", "text": chunk["spokenText"], "voiceId": chunk["voiceId"], "voiceHash": chunk["voiceHash"], "referencePath": str(self.voice_dir / chunk["voiceId"] / "reference.wav") if chunk["voiceId"] != "default" else None, "seed": attempt_seed, "settings": job["settings"], "output": str(retry_cache)}, timeout=600)
                     if not response.get("ok"):
                         raise RuntimeError(response.get("error", "Verification retry synthesis failed."))
                 source = retry_cache

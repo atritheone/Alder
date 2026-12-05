@@ -8,4 +8,4 @@ add taskbar right click options.
 
 clean multiple tab closing.
 
-add docx rulers.
+investigate closing before saving.

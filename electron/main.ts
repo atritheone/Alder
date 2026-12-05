@@ -32,7 +32,6 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { executable, dataDirectory, platformMenu } from "./platform";
 import { mark, performanceReport } from "./performance";
-import { chromeReaderDirectory, startChromeReader } from "./chromeReader";
 const cancellable = new RequestCancellation();
 configureHiddenTests();
 
@@ -160,33 +159,13 @@ const backendRoot = packaged
   ? path.join(resources, "backend")
   : path.join(root, "backend");
 const appRoot = path.join(root, "dist");
-let chromeReader: ReturnType<typeof startChromeReader> | undefined;
 let chromeSetup: Promise<string> | undefined;
-
-async function startReaderBridge(directory: string) {
-  chromeReader ??= startChromeReader(directory, request, async (endpoint, offset) => {
-    const response = await fetch(base + endpoint, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Range: `bytes=${offset}-${offset + 192 * 1024 - 1}`,
-      },
-      signal: AbortSignal.timeout(10_000),
-    });
-    const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("content-range") || "");
-    if (response.status !== 206 || !range || Number(range[1]) !== offset ||
-        Number(range[2]) - offset >= 192 * 1024) {
-      await response.body?.cancel();
-      throw new Error("This audio section is unavailable.");
-    }
-    const bytes = Buffer.from(await response.arrayBuffer());
-    const next = Number(range[2]) + 1;
-    return { audio: bytes.toString("base64"), next: next < Number(range[3]) ? next : null };
-  }).catch(error => {
-    chromeReader = undefined;
-    throw error;
-  });
-  await chromeReader;
-}
+const chromeReaderDirectory = () => path.join(dataDirectory(), "chrome-reader");
+const chromeSpeechEnvironment = [
+  "ALDER_SPEECH_PYTHON", "ALDER_CHATTERBOX_MODEL", "ALDER_SPEECH_DEVICE",
+  "ALDER_FFMPEG", "ALDER_QA_PYTHON", "ALDER_QA_MODEL", "ALDER_ESPEAK_LIBRARY",
+  "ALDER_ESPEAK_DATA_DIR", "HF_HOME", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
+];
 
 function configureChromeHost(host: string, action: "--configure" | "--disable") {
   return new Promise<void>((resolve, reject) => {
@@ -199,7 +178,7 @@ function configureChromeHost(host: string, action: "--configure" | "--disable") 
 async function setUpChromeReader() {
   if (quitting || closeInFlight) throw new Error("Alder is closing.");
   chromeSetup ??= (async () => {
-    const directory = chromeReaderDirectory(dataDirectory());
+    const directory = chromeReaderDirectory();
     const extension = path.join(directory, "extension");
     await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 });
     const source = path.join(__dirname, "chrome-reader");
@@ -209,10 +188,15 @@ async function setUpChromeReader() {
       await atomicDocumentWrite(path.join(extension, name), contents);
     }));
     const host = path.join(directory, "host.py");
-    await fs.promises.copyFile(path.join(backendRoot, "alder", "chrome_reader_host.py"), host);
+    await atomicDocumentWrite(host, await fs.promises.readFile(path.join(backendRoot, "alder", "chrome_reader_host.py")), 0o600);
+    const environment = Object.fromEntries(chromeSpeechEnvironment.flatMap(name => {
+      const value = process.env[name];
+      return value ? [[name, value]] : [];
+    }));
+    await atomicDocumentWrite(path.join(directory, "runtime.json"), Buffer.from(JSON.stringify({
+      backend: backendRoot, resources: path.resolve(resources), projectRoot: root, environment,
+    })), 0o600);
     await configureChromeHost(host, "--configure");
-    if (quitting || closeInFlight) throw new Error("Alder is closing.");
-    await startReaderBridge(directory);
     return extension;
   })().finally(() => { chromeSetup = undefined; });
   return chromeSetup;
@@ -221,11 +205,8 @@ async function setUpChromeReader() {
 async function disableChromeReader() {
   try {
     await chromeSetup?.catch(() => {});
-    const host = path.join(chromeReaderDirectory(dataDirectory()), "host.py");
+    const host = path.join(chromeReaderDirectory(), "host.py");
     if (fs.existsSync(host)) await configureChromeHost(host, "--disable");
-    const closeReader = await chromeReader?.catch(() => undefined);
-    chromeReader = undefined;
-    await closeReader?.();
     await dialog.showMessageBox({ message: "Alder’s Chrome connector is disabled.",
       detail: "You can remove Alder from chrome://extensions." });
   } catch (error) {
@@ -1254,7 +1235,7 @@ app.whenReady().then(async () => {
   try {
     await registerProtocols();
     registerIPC();
-    const chromeReaderEnabled = fs.existsSync(path.join(chromeReaderDirectory(dataDirectory()), "enabled"));
+    const chromeReaderEnabled = fs.existsSync(path.join(chromeReaderDirectory(), "enabled"));
     session.defaultSession.setPermissionRequestHandler(
       (_wc, _permission, callback) => callback(false),
     );
@@ -1353,9 +1334,6 @@ async function closeApplication(quit = true) {
       }
     }
     await chromeSetup?.catch(() => {});
-    const closeReader = await chromeReader?.catch(() => undefined);
-    chromeReader = undefined;
-    await closeReader?.().catch(() => {});
     startupAbort.abort();
     try {
       await fetch(base + "/api/lifecycle/shutdown", {
