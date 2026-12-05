@@ -17,7 +17,7 @@
       <label for="voice">Voice</label>
       <select id="voice" disabled></select>
       <div class="actions">
-        <button id="from-here" class="primary" disabled hidden>Read from here</button>
+        <button id="from-here" class="primary" disabled hidden>Enable reading in this tab</button>
         <button id="selection" disabled>Read selection</button>
       </div>
       <div class="controls">
@@ -34,6 +34,17 @@
       <label class="follow"><input id="follow" type="checkbox" checked> Follow on page</label>
       <p id="status" role="status">Choose how to start reading.</p>
       <button id="reconnect" hidden>Reconnect to Alder</button>
+      <details class="site-settings">
+        <summary>Site settings</summary>
+        <label class="follow"><input id="automatic-reading" type="checkbox" checked disabled> Enable reading before opening Alder</label>
+        <form id="blocked-domains-form">
+          <label for="blocked-domains">Blocked domains</label>
+          <p id="blocked-domains-hint">One domain per line. Subdomains are blocked too.</p>
+          <textarea id="blocked-domains" rows="4" spellcheck="false" aria-describedby="blocked-domains-hint" disabled></textarea>
+          <button type="submit" id="save-domains" disabled>Save domains</button>
+          <p id="site-settings-status" role="status"></p>
+        </form>
+      </details>
     </main>
     <script src="panel.js"></script>
   </body>

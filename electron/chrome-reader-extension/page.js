@@ -1,23 +1,41 @@
 import { readingInk } from "../../frontend/src/readingInk";
 import { pagePlayback } from "./pagePlayback";
+import { accessKeys, siteAccess } from "./siteAccess";
 
 (() => {
   if (globalThis.alderReaderLoaded) return;
   globalThis.alderReaderLoaded = true;
-  const blocks = "p,li,blockquote,pre,h1,h2,h3,h4,h5,h6,td,th,figcaption,div,section";
+  const headings = "h1,h2,h3,h4,h5,h6,[role=heading]";
+  const paragraphs = "p,blockquote,[role=paragraph]";
+  const articles = "article,[role=article]";
+  const articleBody = '[itemprop~="articleBody"]';
+  const mainContent = "main,[role=main]";
+  const blocks = `section,div,li,pre,td,th,figcaption,dd,dt,${paragraphs},${headings},${articles},${articleBody},${mainContent}`;
+  const shortArticleBlocks = `li,dd,dt,${paragraphs},${headings}`;
+  const minimumBlockSize = 64;
+  const maximumParagraphEvidence = 96;
+  const minimumParagraphEvidence = 16;
   const ignored = "script,style,noscript,template,nav,aside,footer,button,input,select,textarea,[contenteditable]:not([contenteditable=false]),[role=button],[aria-hidden=true],[hidden]";
   const nonInteractiveText = ignored + ",a[href],[role=link],[role=menuitem],summary,label,[data-alder-reader-controls]";
   const highlightName = "alder-current-word";
   const readableName = "alder-readable-text";
   const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
-  let snapshot, controls, readable, hovered;
+  let snapshot, controls, readable, hovered, observer;
   let anchor, anchorResize, positionFrame, previousWord, inkLayer, animation;
   let inkX = 0, inkY = 0;
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const tinted = new Map();
+  const textBlocks = new Map();
+  const blocksByElement = new Map();
+  const articleGroups = new Map();
+  const readableBlocks = new Set();
   let passage = 0;
   let lastScroll = -Infinity, followingScroll = -Infinity, pointer;
-  const state = { button: null, status: "" };
+  const state = { access: null, button: null, status: "" };
+  let accessRequest = 0;
+  function publishState() {
+    void chrome.runtime.sendMessage({ type: "reader-page-state", ...state }).catch(() => {});
+  }
   const player = pagePlayback({
     message(message) {
       if (message.type === "clear") clear();
@@ -26,7 +44,7 @@ import { pagePlayback } from "./pagePlayback";
     update(changes) {
       Object.assign(state, changes);
       playback();
-      void chrome.runtime.sendMessage({ type: "reader-page-state", ...state }).catch(() => {});
+      publishState();
     },
   });
 
@@ -39,49 +57,183 @@ import { pagePlayback } from "./pagePlayback";
     return parent && !parent.closest(ignored) &&
       parent.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true });
   }
-  function tintTree(root, removed = false) {
+  function forgetTint(node) {
+    const range = tinted.get(node);
+    if (!range) return;
+    readable.delete(range);
+    tinted.delete(node);
+  }
+  function proseBlock(node) {
+    const parent = node.parentElement;
+    if (!parent || !node.data.trim() || parent.closest(ignored)) return;
+    const block = parent.closest(blocks) || document.body;
+    if (!block.closest(nonInteractiveText)) return block;
+  }
+  function indexTree(root, dirty, removed = false) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let node = root.nodeType === Node.TEXT_NODE ? root : walker.nextNode();
     while (node) {
-      const existing = tinted.get(node);
-      if (removed || !node.data.trim() || node.parentElement?.closest(nonInteractiveText)) {
-        if (existing) {
-          readable.delete(existing);
-          tinted.delete(node);
+      const before = textBlocks.get(node);
+      const block = removed ? undefined : proseBlock(node);
+      if (before && before !== block) {
+        blocksByElement.get(before).nodes.delete(node);
+        textBlocks.delete(node);
+        dirty.add(before);
+        forgetTint(node);
+      }
+      if (block) {
+        if (block !== before) {
+          if (!blocksByElement.has(block)) blocksByElement.set(block, { nodes: new Set() });
+          blocksByElement.get(block).nodes.add(node);
+          textBlocks.set(node, block);
         }
-      } else {
-        const range = existing || document.createRange();
-        range.selectNodeContents(node);
-        if (!existing) {
-          tinted.set(node, range);
-          readable.add(range);
-        }
+        dirty.add(block);
       }
       node = walker.nextNode();
     }
   }
+  function proseLength(nodes) {
+    let size = 0;
+    for (const node of nodes) {
+      if (node.parentElement.closest(nonInteractiveText)) continue;
+      size += node.data.trim().replace(/\s+/gu, " ").length;
+      if (size >= maximumParagraphEvidence) return maximumParagraphEvidence;
+    }
+    return size;
+  }
+  function tintBlock(block, nodes, qualifies) {
+    if (qualifies) readableBlocks.add(block);
+    else readableBlocks.delete(block);
+    for (const node of nodes) {
+      if (!qualifies || node.parentElement.closest(nonInteractiveText)) {
+        forgetTint(node);
+        continue;
+      }
+      let range = tinted.get(node);
+      if (!range) {
+        range = document.createRange();
+        tinted.set(node, range);
+        readable.add(range);
+      }
+      range.selectNodeContents(node);
+    }
+  }
+  function articleContext(block) {
+    return block.closest(articles) || block.closest(articleBody) ||
+      (block.closest(mainContent) ? block.parentElement?.closest(mainContent + ",div,section") : null);
+  }
+  function resemblesParagraph(block, nodes) {
+    if (block.matches(paragraphs)) return true;
+    if (!block.matches("div,section")) return false;
+    for (const node of nodes) {
+      if (/[.!?。！？]["'”’»」』)\]]*$/u.test(node.data.trim())) return true;
+    }
+    return false;
+  }
+  function hasArticleProse(context, blocks) {
+    const minimumParagraphs = context.matches(articleBody) ? 1 : 2;
+    let paragraphs = 0, size = 0;
+    for (const block of blocks) {
+      const entry = blocksByElement.get(block);
+      if (!entry.paragraph || entry.length < minimumParagraphEvidence) continue;
+      paragraphs++;
+      size += entry.length;
+      if (paragraphs >= minimumParagraphs && size >= minimumParagraphs * minimumBlockSize) return true;
+    }
+    return false;
+  }
+  function tintBlocks(dirty) {
+    const affected = new Set();
+    for (const block of dirty) {
+      const entry = blocksByElement.get(block);
+      const { nodes, context: previous } = entry;
+      const context = nodes.size ? articleContext(block) : null;
+      if (previous && previous !== context) {
+        articleGroups.get(previous).blocks.delete(block);
+        affected.add(previous);
+      }
+      entry.context = context;
+      entry.length = block.matches(headings) ? 0 : proseLength(nodes);
+      const substantial = entry.length >= minimumBlockSize;
+      entry.paragraph = resemblesParagraph(block, nodes);
+      if (context) {
+        if (!articleGroups.has(context)) articleGroups.set(context, { blocks: new Set(), recognized: false });
+        articleGroups.get(context).blocks.add(block);
+        affected.add(context);
+      } else tintBlock(block, nodes, substantial);
+      if (!nodes.size) blocksByElement.delete(block);
+    }
+    for (const context of affected) {
+      const group = articleGroups.get(context);
+      const recognized = hasArticleProse(context, group.blocks);
+      for (const block of group.blocks) {
+        if (recognized === group.recognized && !dirty.has(block)) continue;
+        const { nodes, length, paragraph } = blocksByElement.get(block);
+        tintBlock(block, nodes, length >= minimumBlockSize || (recognized && (paragraph || block.matches(shortArticleBlocks))));
+      }
+      group.recognized = recognized;
+      if (!group.blocks.size) articleGroups.delete(context);
+    }
+  }
   function enable() {
-    if (readable) return;
+    if (readable || state.access !== "available") return;
     if (!document.body) {
       document.addEventListener("DOMContentLoaded", enable, { once: true });
       return;
     }
     readable = new Highlight();
-    tintTree(document.body);
+    const initial = new Set();
+    indexTree(document.body, initial);
+    tintBlocks(initial);
     CSS.highlights.set(readableName, readable);
-    const observer = new MutationObserver(records => {
+    observer = new MutationObserver(records => {
+      const dirty = new Set();
       for (const record of records) {
         if (record.type === "childList") {
-          for (const node of record.removedNodes) tintTree(node, true);
-          for (const node of record.addedNodes) if (node.isConnected) tintTree(node);
-        } else tintTree(record.target);
+          for (const node of record.removedNodes) indexTree(node, dirty, true);
+          for (const node of record.addedNodes) if (node.isConnected) indexTree(node, dirty);
+        } else if (record.target.isConnected) indexTree(record.target, dirty);
       }
+      tintBlocks(dirty);
       queuePosition();
     });
     observer.observe(document.body, {
       childList: true, characterData: true, subtree: true, attributes: true,
-      attributeFilter: ["aria-hidden", "contenteditable", "hidden", "role", "href"],
+      attributeFilter: ["aria-hidden", "contenteditable", "hidden", "role", "href", "itemprop"],
     });
+  }
+  function disable() {
+    observer?.disconnect();
+    observer = undefined;
+    readable = undefined;
+    tinted.clear();
+    textBlocks.clear();
+    blocksByElement.clear();
+    articleGroups.clear();
+    readableBlocks.clear();
+    setCursorTarget(null);
+    CSS.highlights.delete(readableName);
+    player.stop();
+    inkLayer?.remove();
+    inkLayer = animation = snapshot = anchor = undefined;
+  }
+  async function refreshAccess() {
+    const current = ++accessRequest;
+    const settings = await chrome.storage.local.get(accessKeys);
+    let access = siteAccess(location.hostname, settings);
+    if (access === "needs-opening") {
+      const opened = await chrome.runtime.sendMessage({ type: "reader-tab-opened" });
+      if (opened) access = "available";
+    }
+    if (current !== accessRequest || state.access === access) return;
+    const wasAvailable = state.access === "available";
+    state.access = access;
+    if (access === "available") enable();
+    else if (wasAvailable) {
+      disable();
+      return;
+    }
+    publishState();
   }
   function positionControls() {
     positionFrame = undefined;
@@ -169,7 +321,7 @@ import { pagePlayback } from "./pagePlayback";
     notice.hidden = !state.status || /^(Reading|Paused)/.test(state.status);
     positionControls();
   }
-  function projection(range) {
+  function projection(range, selected) {
     const root = range.commonAncestorContainer;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
       acceptNode: node => node.nodeType === Node.TEXT_NODE || node.nodeName === "BR"
@@ -181,20 +333,25 @@ import { pagePlayback } from "./pagePlayback";
     let node = walker.currentNode.nodeType === Node.TEXT_NODE ? walker.currentNode : walker.nextNode();
     while (node) {
       const parent = node.parentElement;
-      if (node.nodeName === "BR" && range.intersectsNode(node) && visible(node)) {
+      // Preserve whitespace between inline elements in an eligible paragraph.
+      const block = node.nodeType === Node.TEXT_NODE && node.data.trim()
+        ? textBlocks.get(node)
+        : parent?.closest(blocks) || document.body;
+      const included = selected || readableBlocks.has(block);
+      if (included && node.nodeName === "BR" && range.intersectsNode(node) && visible(node)) {
         if (text.length && !/\s/u.test(text.at(-1))) {
           text.push("\n");
           points.push(null);
         }
-      } else if (node.nodeType === Node.TEXT_NODE && range.intersectsNode(node) && visible(node)) {
+      } else if (included && node.nodeType === Node.TEXT_NODE && range.intersectsNode(node) && visible(node)) {
         const start = node === range.startContainer ? range.startOffset : 0;
         const end = node === range.endContainer ? range.endOffset : node.length;
-        const block = parent.closest(blocks);
-        if (block !== previousBlock && previousBlock && text.length < 15998 && text.length) {
+        const sourceBlock = block || parent.closest(blocks);
+        if (sourceBlock !== previousBlock && previousBlock && text.length < 15998 && text.length) {
           text.push("\n", "\n");
           points.push(null, null);
         }
-        previousBlock = block;
+        previousBlock = sourceBlock;
         let offset = start;
         for (const char of node.data.slice(start, end)) {
           const next = offset + char.length;
@@ -232,27 +389,26 @@ import { pagePlayback } from "./pagePlayback";
     range.setEnd(last.node, last.end);
     return range;
   }
-  function deliver(range) {
-    snapshot = projection(range);
+  function deliver(range, selected = false) {
+    const next = projection(range, selected);
+    if (!next.text.trim()) return false;
+    snapshot = next;
     passage++;
     previousWord = undefined;
     anchor = undefined;
     clear();
-    if (!snapshot.text.trim()) return false;
-    else {
-      for (const word of segmenter.segment(snapshot.text)) {
-        if (!word.isWordLike) continue;
-        const start = Array.from(snapshot.text.slice(0, word.index)).length;
-        anchor = pageRange(start, start + Array.from(word.segment).length);
-        break;
-      }
-      anchor ||= pageRange(0, 1);
-      anchorResize?.disconnect();
-      controls?.remove();
-      controls = undefined;
-      void player.readText({ text: snapshot.text, truncated: snapshot.truncated, passage });
-      return true;
+    for (const word of segmenter.segment(snapshot.text)) {
+      if (!word.isWordLike) continue;
+      const start = Array.from(snapshot.text.slice(0, word.index)).length;
+      anchor = pageRange(start, start + Array.from(word.segment).length);
+      break;
     }
+    anchor ||= pageRange(0, 1);
+    anchorResize?.disconnect();
+    controls?.remove();
+    controls = undefined;
+    void player.readText({ text: snapshot.text, truncated: snapshot.truncated, passage });
+    return true;
   }
   function wordStart(node, offset) {
     const root = node.parentElement.closest(blocks) || node.parentElement;
@@ -306,7 +462,9 @@ import { pagePlayback } from "./pagePlayback";
     const node = caret.startContainer;
     event.preventDefault();
     event.stopImmediatePropagation();
-    const end = node.parentElement.closest("article,main,[role=main]") || document.body;
+    const context = blocksByElement.get(textBlocks.get(node))?.context;
+    const end = articleGroups.get(context)?.recognized ? context :
+      node.parentElement.closest(`${articles},${articleBody},${mainContent}`) || document.body;
     const range = document.createRange();
     range.selectNodeContents(end);
     const start = wordStart(node, caret.startOffset);
@@ -421,21 +579,32 @@ import { pagePlayback } from "./pagePlayback";
     }
   }
 
-  chrome.runtime.onMessage.addListener((message, sender, respond) => {
-    if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("panel.html") ||
-        message.type !== "reader-page-command") return;
-    if (message.action === "selection") {
-      const selection = document.getSelection();
-      if (!selection || selection.isCollapsed || !selection.rangeCount || !deliver(selection.getRangeAt(0))) {
-        respond({ ...state, status: "Select a visible passage on the page first." });
-        return;
+  async function panelCommand(action) {
+    await refreshAccess();
+    if (state.access !== "available") return state;
+    if (action === "selection") {
+      const selected = document.getSelection();
+      if (!selected || selected.isCollapsed || !selected.rangeCount || !deliver(selected.getRangeAt(0), true)) {
+        return { ...state, status: "Select a visible passage on the page first." };
       }
-      selection.removeAllRanges();
-    } else if (message.action === "toggle") {
-      void player.togglePlayback();
-    } else if (message.action === "stop") player.stop();
-    respond(state);
+      selected.removeAllRanges();
+    } else if (action === "toggle") player.togglePlayback();
+    else if (action === "stop") player.stop();
+    return state;
+  }
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (sender.id !== chrome.runtime.id) return;
+    if (message.type === "reader-tab-enabled") void refreshAccess().catch(console.error);
+    if (message.type !== "reader-page-command" || sender.url !== chrome.runtime.getURL("panel.html")) return;
+    void panelCommand(message.action).then(respond, error => respond({ status: error.message }));
+    return true;
+  });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && accessKeys.some(key => key in changes)) void refreshAccess().catch(console.error);
   });
   window.addEventListener("pagehide", () => player.stop());
-  enable();
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) void refreshAccess().catch(console.error);
+  });
+  void refreshAccess().catch(console.error);
 })();

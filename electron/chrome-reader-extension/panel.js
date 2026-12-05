@@ -1,4 +1,5 @@
 import { speechConnection } from "./speechConnection";
+import { accessKeys, accessMessage, parseBlockedDomains } from "./siteAccess";
 
 const byId = id => document.getElementById(id);
 const voice = byId("voice"), speed = byId("speed"), follow = byId("follow");
@@ -6,10 +7,13 @@ const fromHere = byId("from-here"), selection = byId("selection"), pause = byId(
 const stopButton = byId("stop"), reconnect = byId("reconnect");
 const connection = byId("connection"), status = byId("status");
 const slower = byId("slower"), faster = byId("faster");
+const automatic = byId("automatic-reading"), blocked = byId("blocked-domains");
+const saveDomains = byId("save-domains"), settingsStatus = byId("site-settings-status");
 const minSpeed = 0.25, maxSpeed = 3, speedStep = 0.05;
 let playbackSpeed = 1;
 let native, pageTab;
 let request = 0, voices = [];
+let savedDomains = "";
 
 function setSpeed(rate, { save = true, reflect = true } = {}) {
   if (Number.isFinite(rate) && rate >= minSpeed && rate <= maxSpeed) {
@@ -27,16 +31,20 @@ function stepSpeed(direction) {
 }
 
 
-function showPageState({ button, status: message } = {}) {
+function showPageState({ access, button, status: message } = {}) {
+  if (access) {
+    fromHere.hidden = access !== "needs-opening";
+    selection.disabled = access !== "available";
+  }
   pause.hidden = stopButton.hidden = !button;
   if (button) pause.textContent = button;
-  status.textContent = message || "Click a tinted word on the page to start reading.";
+  status.textContent = accessMessage[access] || message || "Click a tinted word on the page to start reading.";
 }
 
-async function pageCommand(action) {
+async function pageCommand(action, enable = false) {
   const current = ++request;
   try {
-    const tab = await chrome.runtime.sendMessage({ type: "reader-tab" });
+    const tab = await chrome.runtime.sendMessage({ type: "reader-tab", enable });
     if (current !== request) return;
     pageTab = tab?.tabId;
     if (pageTab === undefined) throw new Error("Switch to a webpage to use Alder.");
@@ -53,8 +61,6 @@ async function pageCommand(action) {
       reply = await send();
     }
     if (current !== request) return;
-    fromHere.hidden = true;
-    selection.disabled = false;
     showPageState(reply);
   } catch (error) {
     if (current !== request) return;
@@ -114,7 +120,7 @@ function showVoices(savedVoice) {
   voice.disabled = !voices.length;
 }
 
-fromHere.addEventListener("click", () => void pageCommand("state"));
+fromHere.addEventListener("click", () => void pageCommand("state", true));
 selection.addEventListener("click", () => void pageCommand("selection"));
 pause.addEventListener("click", () => void pageCommand("toggle"));
 stopButton.addEventListener("click", () => void pageCommand("stop"));
@@ -132,17 +138,62 @@ speed.addEventListener("keydown", (event) => {
 });
 follow.addEventListener("change", () => void chrome.storage.local.set({ follow: follow.checked }));
 
+function reflectBlockedDomains(domains, force = false) {
+  const update = force || blocked.value === savedDomains;
+  savedDomains = (domains || []).join("\n");
+  if (update) blocked.value = savedDomains;
+  saveDomains.disabled = blocked.value === savedDomains;
+}
+
+automatic.addEventListener("change", async () => {
+  const checked = automatic.checked;
+  try {
+    await chrome.storage.local.set({ automaticReading: checked });
+  } catch (error) {
+    automatic.checked = !checked;
+    settingsStatus.textContent = error.message;
+  }
+});
+blocked.addEventListener("input", () => {
+  settingsStatus.textContent = "";
+  blocked.removeAttribute("aria-invalid");
+  saveDomains.disabled = blocked.value === savedDomains;
+});
+byId("blocked-domains-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const { domains, invalid } = parseBlockedDomains(blocked.value);
+  if (invalid) {
+    blocked.setAttribute("aria-invalid", "true");
+    settingsStatus.textContent = `Enter a domain name or website address. Check “${invalid}”.`;
+    return;
+  }
+  try {
+    await chrome.storage.local.set({ blockedDomains: domains });
+    reflectBlockedDomains(domains, true);
+    settingsStatus.textContent = "Blocked domains saved.";
+  } catch (error) {
+    settingsStatus.textContent = error.message;
+  }
+});
+
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   if (changes.speed) setSpeed(changes.speed.newValue, { save: false, reflect: document.activeElement !== speed });
   if (changes.follow) follow.checked = changes.follow.newValue !== false;
   if (changes.voice && voices.length) showVoices(changes.voice.newValue);
+  if (changes.automaticReading) automatic.checked = changes.automaticReading.newValue !== false;
+  if (changes.blockedDomains) reflectBlockedDomains(changes.blockedDomains.newValue);
 });
-void chrome.storage.local.get(["speed", "follow"]).then(preferences => {
+void chrome.storage.local.get(["speed", "follow", ...accessKeys]).then(preferences => {
   setSpeed(preferences.speed, { save: false });
   follow.checked = preferences.follow !== false;
+  automatic.checked = preferences.automaticReading !== false;
+  reflectBlockedDomains(preferences.blockedDomains, true);
+  automatic.disabled = blocked.disabled = false;
+}).catch(error => {
+  settingsStatus.textContent = error.message;
 });
 window.addEventListener("pagehide", () => native?.disconnect());
 fromHere.disabled = false;
-void pageCommand("state");
+void pageCommand("state", true);
 void connect();

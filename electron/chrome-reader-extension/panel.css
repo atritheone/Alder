@@ -21,7 +21,7 @@ main { max-width: 35rem; margin: auto; padding: 14px; }
 p { line-height: 1.5; }
 #connection { margin: 0 0 14px; color: #464646; }
 #status { margin: 12px 0 0; min-height: 2.5em; color: #464646; }
-button, select, input { font: inherit; color: inherit; }
+button, select, input, textarea { font: inherit; color: inherit; }
 button {
   min-height: 27px;
   padding: 2px 8px;
@@ -44,3 +44,13 @@ select { min-height: 27px; border: 1px solid #898989; border-radius: 1px; paddin
 #speed::-webkit-inner-spin-button { appearance: none; }
 .follow { display: flex; align-items: center; gap: 6px; margin: 12px 0 0; }
 .follow input { margin: 0; accent-color: #666; }
+.site-settings { border-top: 1px solid #a9a9a9; margin-top: 10px; padding-top: 10px; }
+.site-settings summary { cursor: pointer; font-weight: 600; }
+#blocked-domains-form { margin-top: 14px; }
+#blocked-domains-hint { margin: 4px 0; color: #464646; }
+#blocked-domains { display: block; width: 100%; min-height: 4em; margin-bottom: 5px; resize: vertical;
+  padding: 5px; background: #dfdfdf; border: 1px solid #898989; border-radius: 1px; }
+#save-domains { background: #d3d3d3; border: 1px solid #a9a9a9; }
+#save-domains:hover:not(:disabled) { background: #c6c6c6; }
+#site-settings-status { margin: 5px 0 0; }
+#site-settings-status:empty { display: none; }

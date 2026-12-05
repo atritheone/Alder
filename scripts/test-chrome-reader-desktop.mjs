@@ -12,7 +12,20 @@ import { closeTestDesktop } from "./close-test-desktop.mjs";
 const fixture = await fs.mkdtemp(path.join(os.tmpdir(), "alder-chrome-reader-"));
 const data = path.join(fixture, "data");
 const hostName = `org.alder.reader.test${randomBytes(8).toString("hex")}`;
-const article = "<article style='margin-top:80px;min-height:150vh'><p>Read this carefully before turning the page:</p><p id='paragraph'><strong>Al</strong>der reads these words aloud. Every sentence stays visible as the voice continues reading the rest of the passage.</p><a href='/linked'>Follow this link</a></article>";
+const articleTintCount = 5;
+const article = `<section>
+  <h2 id="listing-heading">A long headline that would otherwise meet the minimum length required for a paragraph</h2>
+  <div role="heading">Latest stories</div>
+  <div id="short-line">Short label</div>
+</section>
+<article style="margin-top:36px;min-height:150vh">
+  <p>Read this carefully and follow the details in the first paragraph before turning the page:</p>
+  <aside>Skipmarker</aside>
+  <div id="article-quote">“Proceed carefully,” she said.</div>
+  <h2 id="article-heading">Next section</h2>
+  <p id="paragraph"><strong>Al</strong>der reads these words aloud. Every sentence stays visible as the voice continues reading the rest of the passage.</p>
+  <a href="/linked">Follow this link</a>
+</article>`;
 const server = createServer((_req, res) => res.writeHead(200, { "Content-Type": "text/html", "Content-Security-Policy": "media-src 'none'" }).end(article));
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const webpage = `http://127.0.0.1:${server.address().port}/`;
@@ -72,7 +85,8 @@ try {
   const workerScript = await fs.readFile(workerPath, "utf8");
   expect(workerScript).toContain('"org.alder.reader"');
   await fs.writeFile(workerPath, workerScript.replace('"org.alder.reader"', JSON.stringify(hostName))
-    .replace("30_000", "300"));
+    .replace(/(?:const|var) WARM_IDLE_MS = [^;]+;/u, "var WARM_IDLE_MS = 300;")
+    .replace("void chrome.sidePanel.open({ tabId: tab.id }).catch(console.error);", ""));
   const audioPath = path.join(browserExtension, "audio.js");
   const audioScript = await fs.readFile(audioPath, "utf8");
   expect(audioScript).toContain("const audio = new Audio();");
@@ -81,7 +95,11 @@ try {
   const browserOptions = {
     channel: "chromium", headless: true, chromiumSandbox: true,
     env: { ...process.env, TMPDIR: nativeTemp, TMP: nativeTemp, TEMP: nativeTemp },
-    args: [`--disable-extensions-except=${browserExtension}`, `--load-extension=${browserExtension}`],
+    args: [
+      `--disable-extensions-except=${browserExtension}`, `--load-extension=${browserExtension}`,
+      "--enable-unsafe-extension-debugging", "--no-proxy-server",
+      "--host-resolver-rules=MAP blocked.test 127.0.0.1, MAP *.blocked.test 127.0.0.1, MAP notblocked.test 127.0.0.1",
+    ],
   };
   chrome = await chromium.launchPersistentContext(profile, browserOptions);
   const isReader = worker => new URL(worker.url()).pathname === "/worker.js";
@@ -91,17 +109,58 @@ try {
   const web = await chrome.newPage();
   await web.goto(webpage);
   const tinted = () => web.evaluate(() => CSS.highlights.get("alder-readable-text")?.size);
-  await expect.poll(tinted).toBe(3);
+  await expect.poll(tinted).toBe(articleTintCount);
   expect(await idleNativeFiles()).toEqual([]);
+  expect(await web.evaluate(() => {
+    const ranges = [...CSS.highlights.get("alder-readable-text")];
+    return ["article-quote", "article-heading", "listing-heading", "short-line"].map(id =>
+      ranges.some(range => document.getElementById(id).contains(range.startContainer)));
+  })).toEqual([true, true, false, false]);
+  await expect(web.locator("#listing-heading")).not.toHaveCSS("cursor", "pointer");
+  await web.locator("#short-line").click({ position: { x: 8, y: 7 } });
+  await expect(web.getByRole("group", { name: "Read with Alder" })).toHaveCount(0);
   await web.evaluate(() => {
-    const added = document.createElement("p");
+    const added = document.createElement("div");
     added.id = "loaded-later";
-    added.textContent = "This text arrived after the page loaded.";
-    document.querySelector("article").append(added);
+    added.textContent = "Short update.";
+    document.body.append(added);
   });
-  await expect.poll(tinted).toBe(4);
+  await expect.poll(tinted).toBe(articleTintCount);
+  await web.locator("#loaded-later").evaluate(node => {
+    node.textContent = "This block arrived after the page loaded. ";
+    const tail = document.createElement("strong");
+    tail.textContent = "Its combined text is long enough to read.";
+    node.append(tail);
+  });
+  await expect.poll(tinted).toBe(articleTintCount + 2);
+  await web.locator("#loaded-later").evaluate(node => { node.textContent = "Short again."; });
+  await expect.poll(tinted).toBe(articleTintCount);
   await web.locator("#loaded-later").evaluate(node => node.remove());
-  await expect.poll(tinted).toBe(3);
+  await expect.poll(tinted).toBe(articleTintCount);
+  await web.evaluate(() => {
+    const extra = document.createElement("article");
+    extra.id = "short-article";
+    const heading = document.createElement("h2");
+    heading.textContent = "A short report";
+    extra.append(heading);
+    document.body.append(extra);
+  });
+  await expect.poll(tinted).toBe(articleTintCount);
+  await web.locator("#short-article").evaluate(extra => {
+    for (const line of [
+      "The first paragraph makes one point.",
+      "The next paragraph adds another point.",
+      "A third paragraph makes the report clearer.",
+      "The last paragraph sums up the report.",
+    ]) {
+      const paragraph = document.createElement("p");
+      paragraph.textContent = line;
+      extra.append(paragraph);
+    }
+  });
+  await expect.poll(tinted).toBe(articleTintCount + 5);
+  await web.locator("#short-article").evaluate(node => node.remove());
+  await expect.poll(tinted).toBe(articleTintCount);
 
   const opener = await web.evaluate(() => {
     const range = document.createRange();
@@ -118,11 +177,15 @@ try {
   await expect(web.locator("p").first()).not.toHaveCSS("cursor", "pointer");
   await web.evaluate(() => {
     window.readerWords = [];
+    window.readerBlocks = [];
     window.readerAnimated = false;
     window.setInterval(() => {
       const highlight = CSS.highlights.get("alder-current-word");
-      const text = highlight && [...highlight][0]?.toString();
+      const range = highlight && [...highlight][0];
+      const text = range?.toString();
       if (text && window.readerWords.at(-1) !== text) window.readerWords.push(text);
+      const block = range?.startContainer.parentElement.closest("[id]")?.id;
+      if (block && window.readerBlocks.at(-1) !== block) window.readerBlocks.push(block);
       if (document.querySelector("[data-alder-reader-ink]")?.getAnimations({ subtree: true }).length)
         window.readerAnimated = true;
     }, 20);
@@ -151,7 +214,7 @@ try {
   await pause.click();
   await expect(play).toHaveAttribute("data-glyph", "play");
   const pausedWords = await web.evaluate(() => [...window.readerWords]);
-  expect(await tinted()).toBe(3);
+  expect(await tinted()).toBe(articleTintCount);
   await worker.evaluate(() => chrome.storage.local.set({ speed: 1.25 }));
   const audioState = () => worker.evaluate(() => chrome.runtime.sendMessage({ type: "test-audio-state" }));
   await expect.poll(audioState).toMatchObject({ paused: true, pitch: true, rate: 1.25 });
@@ -162,6 +225,8 @@ try {
   await expect.poll(audioState).toMatchObject({ paused: false, pitch: true, rate: 1.25 });
   await worker.evaluate(() => chrome.storage.local.set({ speed: 1 }));
   await expect.poll(() => web.evaluate(() => window.readerWords), { timeout: 20000 }).toContain("Alder");
+  expect(await web.evaluate(() => window.readerWords)).not.toContain("Skipmarker");
+  expect(await web.evaluate(() => window.readerBlocks)).toEqual(["article-quote", "article-heading", "paragraph"]);
   await expect.poll(() => web.evaluate(() => window.readerAnimated)).toBe(true);
   expect(await controls.boundingBox()).toEqual(initialControls);
   expect(await web.evaluate(() => {
@@ -170,7 +235,7 @@ try {
     const readable = getComputedStyle(paragraph, "::highlight(alder-readable-text)");
     return [spoken.backgroundColor, spoken.color, readable.backgroundColor];
   })).toEqual(["rgb(229, 197, 154)", "rgb(31, 31, 31)", "rgba(102, 148, 184, 0.16)"]);
-  console.log("Pause, resume and animated highlighting across the colon and paragraph break passed.");
+  console.log("Playback followed the short quote and heading in article order, with pause and resume intact.");
 
   const position = await web.evaluate(() => {
     const range = document.createRange();
@@ -209,11 +274,11 @@ try {
 
   const secondSite = webpage.replace("127.0.0.1", "localhost");
   await web.goto(secondSite);
-  await expect.poll(tinted).toBe(3);
+  await expect.poll(tinted).toBe(articleTintCount);
   await expect(web.getByRole("link")).toHaveCSS("cursor", "pointer");
   await web.getByRole("link").click();
   await expect(web).toHaveURL(new URL("linked", secondSite).href);
-  await expect.poll(tinted).toBe(3);
+  await expect.poll(tinted).toBe(articleTintCount);
   await expect(controls).toHaveCount(0);
   console.log("Reader tint followed cross-site navigation and links remained usable before opening the panel.");
 
@@ -235,6 +300,71 @@ try {
   await speed.fill("1.137");
   await expect.poll(() => panel.evaluate(async () => chrome.storage.local.get(["speed", "voice"])))
     .toEqual({ speed: 1.137, voice: savedVoice });
+
+  const address = host => webpage.replace("127.0.0.1", host);
+  const highlightCount = page => page.evaluate(() => CSS.highlights.get("alder-readable-text")?.size ?? 0);
+  const openSite = async host => {
+    const page = await chrome.newPage();
+    await page.goto(address(host));
+    await expect(page.locator("#paragraph")).toBeVisible();
+    return page;
+  };
+  const blockedSite = await openSite("blocked.test");
+  const subdomain = await openSite("article.news.blocked.test");
+  const other = await openSite("notblocked.test");
+  for (const page of [blockedSite, subdomain, other])
+    await expect.poll(() => highlightCount(page)).toBe(articleTintCount);
+  const subdomainControls = subdomain.getByRole("group", { name: "Read with Alder" });
+  await subdomain.locator("p").first().click({ position: { x: 8, y: 7 } });
+  await expect(subdomainControls.getByRole("button", { name: "Pause" })).toBeVisible();
+  await expect.poll(() => subdomain.evaluate(() => CSS.highlights.has("alder-current-word")), { timeout: 120000 }).toBe(true);
+
+  await panel.getByText("Site settings", { exact: true }).click();
+  const automatic = panel.getByRole("checkbox", { name: "Enable reading before opening Alder" });
+  await expect(automatic).toBeChecked();
+  const domains = panel.getByRole("textbox", { name: "Blocked domains" });
+  const save = panel.getByRole("button", { name: "Save domains" });
+  await domains.fill("https://");
+  await save.click();
+  await expect(domains).toHaveAttribute("aria-invalid", "true");
+  expect(await highlightCount(blockedSite)).toBe(articleTintCount);
+  await domains.fill("HTTPS://Blocked.Test./articles\n*.blocked.test");
+  await save.click();
+  await expect(domains).toHaveValue("blocked.test");
+  for (const page of [blockedSite, subdomain])
+    await expect.poll(() => highlightCount(page)).toBe(0);
+  await expect(subdomainControls).toHaveCount(0);
+  await expect.poll(() => subdomain.evaluate(() => CSS.highlights.has("alder-current-word"))).toBe(false);
+  await expect.poll(audioContexts).toEqual([]);
+  expect(await highlightCount(other)).toBe(articleTintCount);
+
+  await automatic.uncheck();
+  await expect.poll(() => highlightCount(other)).toBe(0);
+  await other.locator("p").first().click({ position: { x: 8, y: 7 } });
+  await expect(other.getByRole("group", { name: "Read with Alder" })).toHaveCount(0);
+  const cdp = await chrome.browser().newBrowserCDPSession();
+  async function openAlderFor(page) {
+    await page.bringToFront();
+    const { targetInfos } = await cdp.send("Target.getTargets", { filter: [{ type: "tab" }] });
+    const target = targetInfos.find(info => info.url === page.url());
+    expect(target).toBeDefined();
+    await cdp.send("Extensions.triggerAction", { id: new URL(worker.url()).hostname, targetId: target.targetId });
+  }
+  await openAlderFor(other);
+  await expect.poll(() => highlightCount(other)).toBe(articleTintCount);
+  await other.reload();
+  await expect.poll(() => highlightCount(other)).toBe(articleTintCount);
+  const unopened = await openSite("notblocked.test");
+  expect(await highlightCount(unopened)).toBe(0);
+  await openAlderFor(blockedSite);
+  await cdp.detach();
+  expect(await highlightCount(blockedSite)).toBe(0);
+  await panel.bringToFront();
+  await panel.reload();
+  await expect(panel.locator("#status")).toHaveText("Reading is turned off for this domain.");
+  await expect(panel.getByRole("button", { name: "Read selection" })).toBeDisabled();
+  console.log("Site settings stopped speech on a blocked subdomain and kept manual activation local to its tab.");
+
   const panelUrl = panel.url();
   await panel.close();
   await expect.poll(idleNativeFiles, { timeout: 15000 }).toEqual([]);
@@ -243,13 +373,21 @@ try {
   chrome = await chromium.launchPersistentContext(profile, browserOptions);
   const newPage = await chrome.newPage();
   await newPage.goto(webpage);
-  await expect.poll(() => newPage.evaluate(() => CSS.highlights.get("alder-readable-text")?.size)).toBe(3);
+  expect(await highlightCount(newPage)).toBe(0);
   const reopened = await chrome.newPage();
   await reopened.goto(panelUrl);
   await expect(reopened.locator("#connection")).toHaveText(`Alder connected · ${platform}`, { timeout: 15000 });
   await expect(reopened.locator("#voice")).toHaveValue(savedVoice);
   await expect(reopened.getByRole("spinbutton", { name: "Speed" })).toHaveValue("1.137");
-  console.log("Automatic page tint and saved preferences survived a full Chrome restart.");
+  await reopened.getByText("Site settings", { exact: true }).click();
+  await expect(reopened.getByRole("textbox", { name: "Blocked domains" })).toHaveValue("blocked.test");
+  const savedAutomatic = reopened.getByRole("checkbox", { name: "Enable reading before opening Alder" });
+  await expect(savedAutomatic).not.toBeChecked();
+  await savedAutomatic.check();
+  await expect.poll(() => highlightCount(newPage)).toBe(articleTintCount);
+  const again = await openSite("article.news.blocked.test");
+  expect(await highlightCount(again)).toBe(0);
+  console.log("Voice, speed, and site preferences survived a full Chrome restart.");
   await reopened.close();
   await expect.poll(idleNativeFiles, { timeout: 15000 }).toEqual([]);
 } finally {

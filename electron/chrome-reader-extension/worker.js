@@ -1,3 +1,5 @@
+import { accessKeys, accessMessage, siteAccess } from "./siteAccess";
+
 const NATIVE_HOST = "org.alder.reader";
 const WARM_IDLE_MS = 30_000;
 const clients = new Map();
@@ -8,6 +10,26 @@ const players = new Set();
 let speech, retire, sequence = 0;
 let toolbarTab;
 let creatingAudio, closingAudio, retireAudio;
+
+const tabKey = tabId => `alderReaderTab:${tabId}`;
+const readerPage = sender => sender.tab?.id !== undefined && sender.frameId === 0 && /^https?:\/\//i.test(sender.url || "");
+
+async function tabOpened(tabId) {
+  const key = tabKey(tabId);
+  return (await chrome.storage.session.get(key))[key] === true;
+}
+
+async function enableTab(tabId) {
+  await chrome.storage.session.set({ [tabKey(tabId)]: true });
+  await chrome.tabs.sendMessage(tabId, { type: "reader-tab-enabled" }, { frameId: 0 }).catch(() => {});
+}
+
+async function pageAccess(sender) {
+  const settings = await chrome.storage.local.get(accessKeys);
+  const access = siteAccess(new URL(sender.url).hostname, settings);
+  if (access === "needs-opening" && await tabOpened(sender.tab.id)) return "available";
+  return access;
+}
 
 async function audioIsOpen() {
   const documentUrl = chrome.runtime.getURL("audio.html");
@@ -33,11 +55,18 @@ function bridgeAudio(page) {
   players.add(page);
   let host;
   let ready;
-  page.onMessage.addListener(message => {
+  let readRequest = 0;
+  async function forward(message) {
     if (!players.has(page)) return;
-    if (!ready) {
-      if (message.action !== "read") return;
-      ready = prepareAudio().then(() => {
+    if (message.action === "read") {
+      const current = ++readRequest;
+      const access = await pageAccess(page.sender);
+      if (!players.has(page) || current !== readRequest) return;
+      if (access !== "available") {
+        page.postMessage({ type: "error", reason: accessMessage[access] });
+        return;
+      }
+      ready ??= prepareAudio().then(() => {
         if (!players.has(page)) return;
         host = chrome.runtime.connect({ name: "alder-audio-host" });
         host.onMessage.addListener(reply => {
@@ -47,13 +76,17 @@ function bridgeAudio(page) {
           const reason = chrome.runtime.lastError?.message;
           if (players.has(page)) page.postMessage({ type: "error", reason: reason || "Alder’s audio player closed. Click the text to try again." });
         });
-      }).catch(error => {
-        if (players.has(page)) page.postMessage({ type: "error", reason: error.message });
       });
+      await ready;
+      if (current !== readRequest) return;
+    } else {
+      if (!ready) return;
+      await ready;
     }
-    void ready.then(() => {
-      if (players.has(page)) host?.postMessage(message);
-    }).catch(error => {
+    if (players.has(page)) host?.postMessage(message);
+  }
+  page.onMessage.addListener(message => {
+    void forward(message).catch(error => {
       if (players.has(page)) page.postMessage({ type: "error", reason: error.message });
     });
   });
@@ -88,9 +121,22 @@ async function readerTab(panelTabId) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (message.type !== "reader-tab" || sender.url !== chrome.runtime.getURL("panel.html")) return;
-  void readerTab(sender.tab?.id).then(respond, () => respond(null));
-  return true;
+  if (sender.id !== chrome.runtime.id) return;
+  if (message.type === "reader-tab-opened" && readerPage(sender)) {
+    void tabOpened(sender.tab.id).then(respond, () => respond(false));
+    return true;
+  }
+  if (message.type === "reader-tab" && sender.url === chrome.runtime.getURL("panel.html")) {
+    void readerTab(sender.tab?.id).then(async tab => {
+      if (message.enable && tab) await enableTab(tab.tabId);
+      return tab;
+    }).then(respond, () => respond(null));
+    return true;
+  }
+});
+
+chrome.tabs.onRemoved.addListener(tabId => {
+  void chrome.storage.session.remove(tabKey(tabId)).catch(console.error);
 });
 
 function speechPort() {
@@ -121,8 +167,7 @@ function speechPort() {
 chrome.runtime.onConnect.addListener(port => {
   const { sender, name } = port;
   if (sender?.id !== chrome.runtime.id) return;
-  if (name === "alder-page-reader" && sender.tab?.id !== undefined && sender.frameId === 0 &&
-      /^https?:\/\//i.test(sender.url || "")) {
+  if (name === "alder-page-reader" && readerPage(sender)) {
     bridgeAudio(port);
     return;
   }
@@ -163,5 +208,6 @@ chrome.action.onClicked.addListener((tab) => {
   if (tab.id === undefined) return;
   toolbarTab = { tabId: tab.id, windowId: tab.windowId, at: Date.now() };
   void chrome.sidePanel.open({ tabId: tab.id }).catch(console.error);
+  void enableTab(tab.id).catch(console.error);
   void chrome.storage.session.set({ readerToolbarTab: toolbarTab }).catch(console.error);
 });

@@ -16,8 +16,8 @@ await build({
 const chromeSource = "electron/chrome-reader-extension";
 const chromeOutput = "dist-electron/chrome-reader";
 await mkdir(chromeOutput, { recursive: true });
-const browserEntries = ["panel.js", "page.js", "audio.js"];
-const bundledModules = ["pagePlayback.js", "readerPlayback.js", "speechConnection.js"];
+const browserEntries = ["panel.js", "page.js", "audio.js", "worker.js"];
+const bundledModules = ["pagePlayback.js", "readerPlayback.js", "siteAccess.js", "speechConnection.js"];
 await Promise.all([
   build({
     entryPoints: browserEntries.map(name => `${chromeSource}/${name}`),

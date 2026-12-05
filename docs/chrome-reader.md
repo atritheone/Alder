@@ -23,14 +23,24 @@ policies can restrict loading unpacked extensions or local connectors.
 
 ## Listen
 
-- The extension lightly tints readable text when the webpage loads. Click
+- The extension lightly tints article text when the webpage loads, including
+  short paragraphs, quotes and section headings within the article. Elsewhere,
+  Alder highlights substantial text blocks and leaves standalone headings and
+  short labels untinted. Click
   any tinted word to start Alder’s local speech service and read from there,
   even with the desktop app and browser side panel closed. The cursor changes
   to a hand over readable text. The spoken word uses Alder’s animated highlight.
   The rest of the text stays tinted and clickable during playback, so you can
   jump to another passage. Links and text selection keep their browser behavior.
 - Open **Alder** beside the address bar to choose a voice or change speed.
-  To read a specific passage, select it on the page and choose **Read selection**.
+  To read specific text, including a short line, select it and choose **Read selection**.
+- Under **Site settings**, turn off **Enable reading before opening Alder** to
+  wait until you open Alder for a tab. Once enabled, reading stays available in
+  that tab until you close it or restart the browser.
+- Enter websites under **Blocked domains** and choose **Save domains**. A
+  domain blocks reading on itself and all of its subdomains, even when the
+  panel is open. Changes take effect in open tabs and stop any reading on a
+  newly blocked site.
 - The pause and stop icons stay above the first word of the passage. The pause
   icon becomes a play icon, which resumes from the same spot. The side panel
   lets you change speed in 0.05× steps or enter a custom speed from 0.25× to 3×.
@@ -50,7 +60,8 @@ the first checked section is ready. Pause and Play keep the same audio position.
 Alder keeps the passage in memory and writes temporary audio during playback.
 It discards the audio when the session ends and keeps browser readings out of
 the project list and narration library. Your Chrome profile remembers the
-selected voice, playback speed, and follow preference between browser launches.
+selected voice, playback speed, follow preference and site settings between
+browser launches.
 
 Choose **File → Disable Chrome Reader** in Alder to unregister the connector
 and end browser playback. Remove **Alder** in `chrome://extensions`
