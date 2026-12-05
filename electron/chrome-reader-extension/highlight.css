@@ -1,0 +1,9 @@
+::highlight(alder-readable-text) {
+  background-color: rgb(102 148 184 / 16%);
+}
+
+::highlight(alder-current-word) {
+  /* Match the workspace's .reading-word colours. */
+  background-color: #e5c59a;
+  color: #1f1f1f;
+}

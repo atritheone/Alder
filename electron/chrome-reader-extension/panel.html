@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Read with Alder</title>
+    <link rel="stylesheet" href="panel.css">
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Read with Alder</h1>
+        <p id="connection" role="status">Connecting to Alder…</p>
+      </header>
+      <label for="voice">Voice</label>
+      <select id="voice" disabled></select>
+      <div class="actions">
+        <button id="from-here" class="primary" disabled hidden>Read from here</button>
+        <button id="selection" disabled>Read selection</button>
+      </div>
+      <div class="controls">
+        <button id="pause" hidden>Pause</button>
+        <button id="stop" hidden>Stop</button>
+        <label>Speed
+          <select id="speed">
+            <option value=".75">0.75×</option><option value="1" selected>1×</option>
+            <option value="1.25">1.25×</option><option value="1.5">1.5×</option>
+            <option value="1.75">1.75×</option><option value="2">2×</option>
+          </select>
+        </label>
+      </div>
+      <label class="follow"><input id="follow" type="checkbox" checked> Follow on page</label>
+      <p id="status" role="status">Choose how to start reading.</p>
+      <button id="reconnect" hidden>Reconnect to Alder</button>
+    </main>
+    <script src="panel.js"></script>
+  </body>
+</html>

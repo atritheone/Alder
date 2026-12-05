@@ -24,7 +24,7 @@ import {
   nativeImage,
   screen,
 } from "electron";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -32,6 +32,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { executable, dataDirectory, platformMenu } from "./platform";
 import { mark, performanceReport } from "./performance";
+import { chromeReaderDirectory, startChromeReader } from "./chromeReader";
 const cancellable = new RequestCancellation();
 configureHiddenTests();
 
@@ -159,6 +160,90 @@ const backendRoot = packaged
   ? path.join(resources, "backend")
   : path.join(root, "backend");
 const appRoot = path.join(root, "dist");
+let chromeReader: ReturnType<typeof startChromeReader> | undefined;
+let chromeSetup: Promise<string> | undefined;
+
+async function startReaderBridge(directory: string) {
+  chromeReader ??= startChromeReader(directory, request, async (endpoint, offset) => {
+    const response = await fetch(base + endpoint, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Range: `bytes=${offset}-${offset + 192 * 1024 - 1}`,
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+    const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("content-range") || "");
+    if (response.status !== 206 || !range || Number(range[1]) !== offset ||
+        Number(range[2]) - offset >= 192 * 1024) {
+      await response.body?.cancel();
+      throw new Error("This audio section is unavailable.");
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const next = Number(range[2]) + 1;
+    return { audio: bytes.toString("base64"), next: next < Number(range[3]) ? next : null };
+  }).catch(error => {
+    chromeReader = undefined;
+    throw error;
+  });
+  await chromeReader;
+}
+
+function configureChromeHost(host: string, action: "--configure" | "--disable") {
+  return new Promise<void>((resolve, reject) => {
+    execFile(executable(resources, "python"),
+      ["-I", "-B", host, action, ...(hiddenTestMode ? ["--manifest-only"] : [])],
+      { windowsHide: true, timeout: 10_000 }, error => error ? reject(error) : resolve());
+  });
+}
+
+async function setUpChromeReader() {
+  if (quitting || closeInFlight) throw new Error("Alder is closing.");
+  chromeSetup ??= (async () => {
+    const directory = chromeReaderDirectory(dataDirectory());
+    const extension = path.join(directory, "extension");
+    await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 });
+    const source = path.join(__dirname, "chrome-reader");
+    await fs.promises.mkdir(extension, { recursive: true });
+    await Promise.all((await fs.promises.readdir(source)).map(async name => {
+      const contents = await fs.promises.readFile(path.join(source, name));
+      await atomicDocumentWrite(path.join(extension, name), contents);
+    }));
+    const host = path.join(directory, "host.py");
+    await fs.promises.copyFile(path.join(backendRoot, "alder", "chrome_reader_host.py"), host);
+    await configureChromeHost(host, "--configure");
+    if (quitting || closeInFlight) throw new Error("Alder is closing.");
+    await startReaderBridge(directory);
+    return extension;
+  })().finally(() => { chromeSetup = undefined; });
+  return chromeSetup;
+}
+
+async function disableChromeReader() {
+  try {
+    await chromeSetup?.catch(() => {});
+    const host = path.join(chromeReaderDirectory(dataDirectory()), "host.py");
+    if (fs.existsSync(host)) await configureChromeHost(host, "--disable");
+    const closeReader = await chromeReader?.catch(() => undefined);
+    chromeReader = undefined;
+    await closeReader?.();
+    await dialog.showMessageBox({ message: "Alder’s Chrome connector is disabled.",
+      detail: "You can remove Read with Alder from chrome://extensions." });
+  } catch (error) {
+    dialog.showErrorBox("Could not disable Chrome Reader", String(error));
+  }
+}
+async function showChromeReaderSetup() {
+  try {
+    const folder = await setUpChromeReader();
+    await dialog.showMessageBox({
+      title: "Read with Alder in Chrome",
+      message: "Alder’s Chrome reader is ready to load.",
+      detail: `In chrome://extensions, enable Developer mode and choose Load unpacked. Select this folder:\n\n${folder}`,
+    });
+  } catch (error) {
+    dialog.showErrorBox("Could not set up Chrome Reader", String(error));
+  }
+}
 const trusted = (event: Electron.IpcMainInvokeEvent) => {
   if (
     !event.senderFrame ||
@@ -347,6 +432,11 @@ async function registerProtocols() {
   });
 }
 function registerIPC() {
+  ipcMain.handle("alder:chrome-reader-setup", (event) => {
+    trusted(event);
+    if (!hiddenTestMode) throw new Error("Use File → Set up Chrome Reader.");
+    return setUpChromeReader();
+  });
   ipcMain.handle("alder:ready", async (event) => {
     trusted(event);
     await startBackend();
@@ -466,7 +556,10 @@ function registerIPC() {
             });
           const submenu = buildItems(group.items);
           if (group.label === "File")
-            submenu.push({ type: "separator" }, { role: "quit" });
+            submenu.push({ type: "separator" },
+              { label: "Set up Chrome Reader…", click: () => void showChromeReaderSetup() },
+              { label: "Disable Chrome Reader", click: () => void disableChromeReader() },
+              { role: "quit" });
           if (group.label === "Edit")
             submenu.push(
               { type: "separator" },
@@ -1037,6 +1130,8 @@ function setMenu() {
             },
             { label: "Export", click: () => command("export") },
             { type: "separator" },
+            { label: "Set up Chrome Reader…", click: () => void showChromeReaderSetup() },
+            { label: "Disable Chrome Reader", click: () => void disableChromeReader() },
             { role: "quit" },
           ],
         },
@@ -1172,12 +1267,15 @@ app.whenReady().then(async () => {
   try {
     await registerProtocols();
     registerIPC();
+    const chromeReaderEnabled = fs.existsSync(path.join(chromeReaderDirectory(dataDirectory()), "enabled"));
     session.defaultSession.setPermissionRequestHandler(
       (_wc, _permission, callback) => callback(false),
     );
     session.defaultSession.setPermissionCheckHandler(() => false);
     queueFiles(process.argv);
     await Promise.all([startBackend(), createWindow()]);
+    if (chromeReaderEnabled)
+      void setUpChromeReader().catch(error => console.error("Chrome Reader:", error));
   } catch (e) {
     if (quitting || closeInFlight) return;
     if (hiddenTestMode) {
@@ -1267,6 +1365,10 @@ async function closeApplication(quit = true) {
         }
       }
     }
+    await chromeSetup?.catch(() => {});
+    const closeReader = await chromeReader?.catch(() => undefined);
+    chromeReader = undefined;
+    await closeReader?.().catch(() => {});
     startupAbort.abort();
     try {
       await fetch(base + "/api/lifecycle/shutdown", {

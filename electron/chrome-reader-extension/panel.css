@@ -1,0 +1,14 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0; background: light-dark(#f6f3eb, #211e18); color: light-dark(#22251e, #f3eee2); }
+main { max-width: 35rem; margin: auto; padding: 1.25rem; }
+header { padding-bottom: 1rem; }
+h1 { font-size: 1.35rem; margin: 0 0 .4rem; }
+p { margin: .35rem 0; font-size: .92rem; }
+button, select { font: inherit; padding: .5rem .65rem; border: 1px solid #888; border-radius: .35rem; }
+:focus-visible { outline: 2px solid #589880; outline-offset: 2px; }
+#voice { display: block; width: 100%; margin-top: .3rem; }
+.actions, .controls { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; margin-top: 1rem; }
+.primary { color: #fff; background: #294b3e; border-color: #294b3e; }
+button:disabled { opacity: .48; }
+.follow { display: block; margin: .95rem 0; }
+#status { min-height: 2.5em; }

@@ -15,13 +15,14 @@ const digest = (bytes: Uint8Array) =>
 export async function atomicDocumentWrite(
   destination: string,
   bytes: Uint8Array,
+  mode?: number,
 ) {
   const temporary = path.join(
     path.dirname(destination),
     `.${path.basename(destination)}.${randomUUID()}.tmp`,
   );
   try {
-    const handle = await fs.open(temporary, "wx");
+    const handle = await fs.open(temporary, "wx", mode);
     try {
       await handle.writeFile(bytes);
       await handle.sync();

@@ -60,6 +60,23 @@ def finish(s, job, states=('ready', 'needs_review', 'failed', 'cancelled', 'buff
     raise AssertionError(s.get_job(job['id']))
 
 
+def test_browser_reading_disposes_audio_without_creating_a_durable_job(service):
+    job = submit(service, interactive=True, _browserReader=True)
+    done = finish(service, job)
+    assert done['status'] == 'ready'
+    chunk = done['chunks'][0]
+    assert chunk['playbackEligible'] and chunk['wordTimings']
+    audio = service.audio_path(job['id'], chunk['id'])
+    assert audio.is_file()
+    assert not (service.root / 'jobs' / job['id']).exists()
+    assert not list((service.root / 'cache').iterdir())
+    service.close_browser_reading(job['id'])
+    service.close_browser_reading(job['id'])
+    assert not audio.parent.exists()
+    with pytest.raises(KeyError):
+        service.get_job(job['id'])
+
+
 def test_staged_sections_continue_through_event_batches_and_export(service, monkeypatch):
     monkeypatch.setattr('alder.speech_planning.PLAN_THRESHOLD', 1)
     monkeypatch.setattr('alder.speech_planning.PLAN_BATCH', 3)

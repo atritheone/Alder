@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import queue
 import shutil
+import tempfile
 import threading
 from concurrent.futures import Future
 import time
@@ -54,13 +55,14 @@ class SpeechPipeline(SpeechService):
         self._prepared = ThreadPoolExecutor(2, thread_name_prefix="alder-speech-prepare")
         self._last_work = time.monotonic()
         self._maintenance_at = time.monotonic()
+        self._browser_scratch = tempfile.TemporaryDirectory(prefix="alder-browser-audio-")
         super().__init__(data_dir, project_root)
         self._event_condition = threading.Condition(self._lock)
         self.metrics = SpeechMetrics(self.root)
 
     def _metric(self, event, job=None, chunk=None, **fields):
         metrics = getattr(self, "metrics", None)
-        if metrics:
+        if metrics and not (job or {}).get("_browserReader"):
             metrics.emit(event, jobId=job and job["id"], sectionId=chunk and chunk["id"], **fields)
 
     def capabilities(self):
@@ -81,7 +83,8 @@ class SpeechPipeline(SpeechService):
         if strict and any(not system_voices.is_system(s["voiceId"]) for s in sources) and not self.capabilities()["verification"]["available"]:
             raise ValueError("Speech checking is unavailable. Repair Alder's speech resources before reading.")
         result = super().submit(project, {**request, "verify": False, "strictVerification": strict})
-        self._metric("submitted", result, sections=len(result["chunks"]), inputHash=_hash(result["text"]))
+        if not request.get("_browserReader"):
+            self._metric("submitted", result, sections=len(result["chunks"]), inputHash=_hash(result["text"]))
         return result
 
     def _initialize_job(self, job, project, request):
@@ -93,6 +96,41 @@ class SpeechPipeline(SpeechService):
             c["verificationStatus"] = "pending"
             c["playbackEligible"] = False
         self._demand[job["id"]] = {"index": 0, "speed": 1., "mode": "playing", "at": time.monotonic()}
+        if request.get("_browserReader"):
+            job["_browserReader"] = True
+            self._job_directory(job).mkdir(mode=0o700)
+
+    def _job_directory(self, job):
+        if job.get("_browserReader"):
+            return Path(self._browser_scratch.name) / job["id"]
+        return super()._job_directory(job)
+
+    def _cache_directory(self, job):
+        return self._job_directory(job) if job.get("_browserReader") else self.root / "cache"
+
+    def close_browser_reading(self, identity):
+        with self._lock:
+            job = self._jobs.get(identity)
+            if not job or not job.get("_browserReader"):
+                return
+            job["_browserClosed"] = True
+            self.cancel(identity)
+            self._discard_browser_reading(job)
+
+    def _discard_browser_reading(self, job):
+        if not job.get("_browserClosed"):
+            return
+        identity = job["id"]
+        if any(job_id == identity for job_id, _ in self._inflight):
+            return
+        try:
+            shutil.rmtree(self._job_directory(job))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return  # A concurrent media response may still have the file open.
+        for entries in (self._jobs, self._access, self._demand):
+            entries.pop(identity, None)
 
     @staticmethod
     def _advisory(job, check):
@@ -156,6 +194,8 @@ class SpeechPipeline(SpeechService):
         # All writers, including export completion, serialize manifests/events.
         with self._lock:
             job["eventSequence"] = job.get("eventSequence", 0) + 1
+            if job.get("_browserReader"):
+                return
             super()._persist(job)
             signatures = self._signatures.setdefault(job["id"], {})
             # Hints apply only to an already published, unchanged chunk order.
@@ -312,8 +352,8 @@ class SpeechPipeline(SpeechService):
             try:
                 with self._lock:
                     self._queued.discard(job_id)
-                    job = self._jobs[job_id]
-                    if job["status"] in STOPPED or job_id in self._assembling:
+                    job = self._jobs.get(job_id)
+                    if not job or job["status"] in STOPPED or job_id in self._assembling:
                         continue
                     if len(self._inflight) >= 2:
                         self._enqueue(job)
@@ -328,8 +368,12 @@ class SpeechPipeline(SpeechService):
                         if chunk is None:
                             if not any(j == job_id for j, _ in self._inflight):
                                 if all(self._eligible(job, c) for c in job["chunks"]):
-                                    self._assembling.add(job_id)
-                                    self._exports.submit(self._finish_export, job)
+                                    if job.get("_browserReader"):
+                                        job["status"] = "ready"
+                                        self._persist(job)
+                                    else:
+                                        self._assembling.add(job_id)
+                                        self._exports.submit(self._finish_export, job)
                                 else:
                                     self._hold_unresolved(job)
                                     self._persist(job)
@@ -373,7 +417,7 @@ class SpeechPipeline(SpeechService):
         _replace(temporary, destination)
 
     def _take(self, job, chunk, seed):
-        cache = self.root / "cache" / (_hash({"synthesis": chunk["cacheKey"], "seed": seed, **({"nativeTimings": NATIVE_TIMING_VERSION} if system_voices.is_system(chunk["voiceId"]) else {})}) + ".wav")
+        cache = self._cache_directory(job) / (_hash({"synthesis": chunk["cacheKey"], "seed": seed, **({"nativeTimings": NATIVE_TIMING_VERSION} if system_voices.is_system(chunk["voiceId"]) else {})}) + ".wav")
         try:
             _wav_info(cache)
             if system_voices.is_system(chunk["voiceId"]):
@@ -399,7 +443,7 @@ class SpeechPipeline(SpeechService):
                 started = time.monotonic()
                 if system_voices.is_system(chunk["voiceId"]):
                     from .system_voices import render
-                    response = render(chunk["voiceId"], chunk["spokenText"], cache, job["settings"].get("sapiRate", 0), job["settings"].get("sapiVolume", 100), job["settings"].get("sapiPitch", 0), ffmpeg=self.runtime.get("ffmpeg"), cancel=self.root / "jobs" / job["id"] / "cancel.flag", expected_hash=chunk.get("voiceHash"))
+                    response = render(chunk["voiceId"], chunk["spokenText"], cache, job["settings"].get("sapiRate", 0), job["settings"].get("sapiVolume", 100), job["settings"].get("sapiPitch", 0), ffmpeg=self.runtime.get("ffmpeg"), cancel=self._job_directory(job) / "cancel.flag", expected_hash=chunk.get("voiceHash"))
                     native = response.get("words", [])
                     seconds = _wav_info(cache)["seconds"]
                     words = native_timings(native, seconds)
@@ -407,7 +451,7 @@ class SpeechPipeline(SpeechService):
                 else:
                     response = self._invoke_worker({"operation": "generate", "text": chunk["spokenText"], "seed": seed,
                         "settings": job["settings"], "voiceHash": chunk["voiceHash"], "output": str(cache),
-                        "cancelPath": str(self.root / "jobs" / job["id"] / "cancel.flag"),
+                        "cancelPath": str(self._job_directory(job) / "cancel.flag"),
                         "referencePath": str(self.root / "voices" / chunk["voiceId"] / "reference.wav") if chunk["voiceId"] != "default" else None}, timeout=90)
                     if not response.get("ok"):
                         if response.get("cancelled"):
@@ -427,7 +471,7 @@ class SpeechPipeline(SpeechService):
         audio_hash = hashlib.sha256(cache.read_bytes()).hexdigest()
         identity = _hash({"audio": audio_hash, "text": chunk["spokenText"], "pronunciation": chunk.get("pronunciationMap", []), "pronunciationComparison": 1, "spellingRecovery": 1, "strictVerification": job.get("strictVerification", True), "version": QUALITY_VERSION,
                           "model": self.runtime.get("qaModelRevision"), "secondary": self.runtime.get("qaSecondaryRevision"), "voice": chunk["voiceId"], "culture": chunk.get("culture", "en"), "comparison": COMPARISON_VERSION, **({"nativeTimings": NATIVE_TIMING_VERSION} if system_voices.is_system(chunk["voiceId"]) else {})})
-        path = self.root / "cache" / (identity + ".check.json")
+        path = self._cache_directory(job) / (identity + ".check.json")
         try:
             check = json.loads(path.read_text("utf-8"))
             if (check.get("audioHash") == audio_hash and check.get("status") in {"matched", "needs_review"}
@@ -634,6 +678,7 @@ class SpeechPipeline(SpeechService):
                 try:
                     self._persist(job)
                     self._enqueue(job)
+                    self._discard_browser_reading(job)
                 except OSError as exc:
                     job.update(status="failed", error=f"Speech could not be saved: {exc}")
 
@@ -688,7 +733,7 @@ class SpeechPipeline(SpeechService):
         with self._lock:
             job = self._job(job_id)
             self._demand[job_id] = {"mode": "stopped", "at": time.monotonic()}
-            (self.root / "jobs" / job_id / "cancel.flag").touch()
+            (self._job_directory(job) / "cancel.flag").touch()
             if job["status"] != "ready":
                 job["status"] = "cancelling" if any(j == job_id for j, _ in self._inflight) else "cancelled"
                 self._persist(job)
@@ -764,6 +809,8 @@ class SpeechPipeline(SpeechService):
         # Only durable, inactive recordings are disposable. Active readers keep
         # their manifests via events/demand; reconnect reloads canonical disk data.
         with self._lock:
+            for job in list(self._jobs.values()):
+                self._discard_browser_reading(job)
             cold=[(self._access.get(identity,0),identity,job) for identity,job in self._jobs.items()
                   if job['status'] in STOPPED and now-max(self._access.get(identity,0),self._demand.get(identity,{}).get('at',0))>120]
             weights={}
@@ -822,11 +869,10 @@ class SpeechPipeline(SpeechService):
         self._stopping.set()
         with self._event_condition:
             self._event_condition.notify_all()
-        for job_id in list(self._jobs):
-            (self.root / "jobs" / job_id / "cancel.flag").touch()
         super().shutdown()
         self._pool.shutdown(wait=True, cancel_futures=True)
         self._exports.shutdown(wait=True, cancel_futures=True)
         self._prepared.shutdown(wait=True, cancel_futures=True)
         from .system_voices import shutdown
         shutdown()
+        self._browser_scratch.cleanup()

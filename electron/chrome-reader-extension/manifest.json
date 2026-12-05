@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Read with Alder",
+  "version": "1.0.0",
+  "minimum_chrome_version": "116",
+  "description": "Listen to web text with your local Alder voices and follow each word.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt/Oo0fVyiiJOmL5C3u158VfJ+6GPtmr7OBTEgajMYqP0EcrhxfMB5Ja9sPVhUD+V63NBNk+JXH6yP9DH39rwsk0V887INHz1Vn/XFg6ox1kFWasMxZVhIYCzuHCKYw3ySY55LT5xOWiS15O2yz1Qpqplw5YylDX27DnWC0oOxqC9DlBnusOUkyhnCQQfR4svYIg0egaW1u++/qXBhHgpKZid1SpCd08Kt6SLqqg+nD+7ATBVkmGDlusayEZzGLdq8i+gfdKrTnIkhU3GwpbphQjsG4la9lt/06eUaKAKTYppSGlhYTMKOKBp9eMLJyKKvOyL7IbnlzSuqA5sCdJa5wIDAQAB",
+  "permissions": ["activeTab", "scripting", "sidePanel", "nativeMessaging", "storage"],
+  "action": { "default_title": "Read with Alder" },
+  "side_panel": { "default_path": "panel.html" },
+  "background": { "service_worker": "worker.js" }
+}

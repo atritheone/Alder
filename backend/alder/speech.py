@@ -542,7 +542,7 @@ class SpeechService:
                 chunk["manualReview"]["superseded"] = True
             for attempt in chunk.get("qaAttempts", []):
                 take_id = f"{chunk['id']}.take-{attempt['index'] + 1}"
-                if (self.root / "jobs" / job["id"] / (take_id + ".wav")).is_file():
+                if (self._job_directory(job) / (take_id + ".wav")).is_file():
                     attempt["audioUrl"] = f"/api/speech/jobs/{job['id']}/chunks/{take_id}"
         result["manualReviewSummary"] = {"accepted": accepted, "total": len(result["chunks"])}
         result["manualReviewStatus"] = "accepted" if accepted == len(result["chunks"]) else "partial" if accepted else "unreviewed"
@@ -691,19 +691,22 @@ class SpeechService:
                 if chunk is not None and chunk["status"] == "ready":
                     path = self._chunk_path(job, chunk)
                 elif any(chunk_id == f"{c['id']}.take-{attempt['index'] + 1}" for c in job["chunks"] for attempt in c.get("qaAttempts", [])):
-                    path = self.root / "jobs" / job["id"] / (chunk_id + ".wav")
+                    path = self._job_directory(job) / (chunk_id + ".wav")
                 else:
                     raise KeyError("This narration chunk is not available.")
             else:
                 if job["status"] != "ready":
                     raise KeyError("The combined narration is not ready.")
-                path = self.root / "jobs" / job["id"] / ("narration." + job["format"])
-            if not path.is_file() or not path.resolve().is_relative_to((self.root / "jobs").resolve()):
+                path = self._job_directory(job) / ("narration." + job["format"])
+            if not path.is_file() or path.resolve().parent != self._job_directory(job).resolve():
                 raise KeyError("Narration audio is missing.")
             return path
 
     def _chunk_path(self, job, chunk):
-        return self.root / "jobs" / job["id"] / (chunk["id"] + ".wav")
+        return self._job_directory(job) / (chunk["id"] + ".wav")
+
+    def _job_directory(self, job):
+        return self.root / "jobs" / job["id"]
 
     def _enqueue(self, job):
         self._sequence += 1
@@ -1113,8 +1116,9 @@ class SpeechService:
 
     def shutdown(self):
         self._stopping.set()
-        for job_id in self._jobs:
-            (self.root / "jobs" / job_id / "cancel.flag").touch()
+        with self._lock:
+            for job in self._jobs.values():
+                (self._job_directory(job) / "cancel.flag").touch()
         self._thread.join(timeout=2)
         self._close_worker()
         self._close_qa_worker()

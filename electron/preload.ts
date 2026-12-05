@@ -46,6 +46,7 @@ contextBridge.exposeInMainWorld("alder", {
     ipcRenderer.invoke("alder:restore-folder-replacement", token),
   documentFileInfo: (id: string) =>
     ipcRenderer.invoke("alder:document-file-info", id),
+  setupChromeReader: () => ipcRenderer.invoke("alder:chrome-reader-setup"),
   completeTextPath: (id: string, prefix: string) =>
     ipcRenderer.invoke("alder:complete-text-path", id, prefix),
   readDocumentFile: (id: string) =>
