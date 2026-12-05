@@ -10,6 +10,7 @@ import { readingInk } from "../../frontend/src/readingInk";
   const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
   let active, armed, snapshot, controls, observer, readable, hovered;
   let anchor, anchorResize, positionFrame, previousWord, inkLayer, animation;
+  let inkX = 0, inkY = 0;
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const tinted = new Map();
   let passage = 0;
@@ -86,11 +87,17 @@ import { readingInk } from "../../frontend/src/readingInk";
   function queuePosition() {
     if (controls && positionFrame === undefined) positionFrame = requestAnimationFrame(positionControls);
   }
+  function playbackGlyph(button, name) {
+    button.dataset.glyph = name.toLowerCase();
+    button.setAttribute("aria-label", name);
+    button.title = name;
+  }
   function playback(state) {
     if (!state) {
       controls?.remove();
       controls = undefined;
       anchorResize?.disconnect();
+      resetLayout();
       return;
     }
     if (!anchor) return;
@@ -105,9 +112,12 @@ import { readingInk } from "../../frontend/src/readingInk";
         div { display: flex; gap: 4px; align-items: center; padding: 3px;
           background: #b1b1b1; color: #292929; border: 1px solid #888;
           border-radius: 2px; box-shadow: 0 2px 6px #0003; font: 12px Aptos, system-ui, Arial, sans-serif; }
-        button { min-height: 24px; padding: 2px 8px; border: 1px solid #828282;
+        button { width: 28px; height: 26px; display: grid; place-items: center; padding: 0; border: 1px solid #828282;
           border-radius: 2px; cursor: pointer; color: inherit; background: #c9c9c9; font: inherit; }
-        button:first-child { min-width: 50px; }
+        button::before { content: ""; width: 12px; height: 12px; background: currentColor; }
+        button[data-glyph="pause"]::before { clip-path: polygon(0 0, 33% 0, 33% 100%, 0 100%, 0 0, 67% 0, 100% 0, 100% 100%, 67% 100%, 67% 0); }
+        button[data-glyph="play"]::before { clip-path: polygon(12% 0, 100% 50%, 12% 100%); }
+        button[data-glyph="stop"]::before { width: 10px; height: 10px; }
         button:hover { background: #dbdbdb; border-color: #5a5a5a; }
         button:focus-visible { outline: 2px solid #5d5d5d; outline-offset: 1px; }
       `);
@@ -118,7 +128,7 @@ import { readingInk } from "../../frontend/src/readingInk";
       for (const action of ["toggle", "stop"]) {
         const button = document.createElement("button");
         button.type = "button";
-        button.textContent = action === "stop" ? "Stop" : "Pause";
+        playbackGlyph(button, action === "stop" ? "Stop" : "Pause");
         button.addEventListener("click", event => {
           if (event.isTrusted) active?.postMessage({ type: "control", action });
         });
@@ -129,7 +139,7 @@ import { readingInk } from "../../frontend/src/readingInk";
       anchorResize ??= new ResizeObserver(queuePosition);
       anchorResize.observe(anchor.startContainer.parentElement.closest(blocks) || anchor.startContainer.parentElement);
     }
-    controls.shadowRoot.querySelector("button").textContent = state;
+    playbackGlyph(controls.shadowRoot.querySelector("button"), state);
     positionControls();
   }
   function projection(range) {
@@ -289,7 +299,8 @@ import { readingInk } from "../../frontend/src/readingInk";
   }, true);
   document.addEventListener("scroll", () => {
     if (performance.now() - followingScroll > 650) lastScroll = performance.now();
-    resetLayout();
+    moveInkWithText();
+    queuePosition();
   }, { capture: true, passive: true });
   window.addEventListener("resize", resetLayout, { passive: true });
   document.fonts.addEventListener("loadingdone", resetLayout);
@@ -298,7 +309,33 @@ import { readingInk } from "../../frontend/src/readingInk";
   function resetLayout() {
     previousWord = undefined;
     animation?.clear();
+    inkX = inkY = 0;
+    inkLayer?.style.removeProperty("translate");
     queuePosition();
+  }
+  function inkBox(rect) {
+    return { left: rect.left - inkX, right: rect.right - inkX, top: rect.top - inkY, height: rect.height };
+  }
+  function moveInkWithText() {
+    if (!previousWord || !inkLayer) return;
+    if (!previousWord.range.startContainer.isConnected) {
+      resetLayout();
+      return;
+    }
+    const rect = previousWord.range.getBoundingClientRect();
+    inkX = rect.left - previousWord.box.left;
+    inkY = rect.top - previousWord.box.top;
+    inkLayer.style.translate = `${inkX}px ${inkY}px`;
+  }
+  function darkSurface(element) {
+    for (let node = element; node; node = node.parentElement) {
+      const channels = getComputedStyle(node).backgroundColor.match(/^rgba?\(([^)]+)\)$/)?.[1].split(",").map(Number);
+      if (channels && (channels[3] ?? 1) > 0.5) {
+        const [red, green, blue] = channels;
+        return 0.213 * red + 0.715 * green + 0.072 * blue < 128;
+      }
+    }
+    return false;
   }
   function animateWord(range, bounds, start, end) {
     if (motion.matches) return;
@@ -316,16 +353,22 @@ import { readingInk } from "../../frontend/src/readingInk";
       document.body.append(inkLayer);
       animation = readingInk(ink, release);
     }
-    // Keep the live text and its solid CSS highlight visible through the ink.
-    const { left, top, right, bottom } = bounds;
-    const outer = "0 0, 100% 0, 100% 100%, 0 100%, 0 0";
-    inkLayer.style.clipPath = `polygon(evenodd, ${outer}, ${left}px ${top}px, ${right}px ${top}px, ${right}px ${bottom}px, ${left}px ${bottom}px, ${left}px ${top}px)`;
+    const box = inkBox(bounds);
+    const parent = range.startContainer.parentElement;
+    const dark = previousWord?.parent === parent ? previousWord.dark : darkSurface(parent);
+    inkLayer.style.mixBlendMode = dark ? "lighten" : "darken";
+    if (dark) {
+      // On dark pages the lighter ink must leave the current word's dark glyphs visible.
+      const { left, top, right, height } = box;
+      const bottom = top + height;
+      inkLayer.style.clipPath = `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${left}px ${top}px, ${right}px ${top}px, ${right}px ${bottom}px, ${left}px ${bottom}px, ${left}px ${top}px)`;
+    } else inkLayer.style.removeProperty("clip-path");
     const time = performance.now();
     const old = previousWord;
     const continuous = old && time - old.time < 1600 && start >= old.end && start - old.end <= 8 &&
       !/\S/u.test(snapshot.characters.slice(old.end, start).join(""));
-    animation.draw(bounds, continuous ? { box: old.box, elapsed: time - old.time } : undefined);
-    previousWord = { box: bounds, end, time };
+    animation.draw(box, continuous ? { box: old.box, elapsed: time - old.time } : undefined, inkBox);
+    previousWord = { box, end, time, range, parent, dark };
   }
 
   chrome.runtime.onConnect.addListener((port) => {

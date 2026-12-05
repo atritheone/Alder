@@ -37,6 +37,10 @@ select { min-height: 27px; border: 1px solid #898989; border-radius: 1px; paddin
 #voice { display: block; width: 100%; margin-top: 4px; }
 .actions, .controls { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-top: 10px; }
 .controls { border-block: 1px solid #a9a9a9; background: #cecece; padding: 5px; }
-.controls label { display: flex; gap: 5px; align-items: center; }
+.speed-control { display: flex; align-items: center; gap: 3px; }
+.speed-control label { margin-right: 4px; }
+.speed-control button { min-width: 26px; font-size: 16px; }
+#speed { width: 5.25em; min-height: 26px; padding: 2px 5px; border: 1px solid #898989; background: #dfdfdf; appearance: textfield; }
+#speed::-webkit-inner-spin-button { appearance: none; }
 .follow { display: flex; align-items: center; gap: 6px; margin: 12px 0 0; }
 .follow input { margin: 0; accent-color: #666; }

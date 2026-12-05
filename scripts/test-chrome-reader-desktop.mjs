@@ -12,7 +12,7 @@ import { closeTestDesktop } from "./close-test-desktop.mjs";
 const fixture = await fs.mkdtemp(path.join(os.tmpdir(), "alder-chrome-reader-"));
 const data = path.join(fixture, "data");
 const hostName = `org.alder.reader.test${randomBytes(8).toString("hex")}`;
-const article = "<article style='margin-top:80px'><p>Read this:</p><p id='paragraph'><strong>Al</strong>der reads these words aloud. Every sentence stays visible as the voice continues reading the rest of the passage.</p></article>";
+const article = "<article style='margin-top:80px;min-height:150vh'><p>Read this:</p><p id='paragraph'><strong>Al</strong>der reads these words aloud. Every sentence stays visible as the voice continues reading the rest of the passage.</p></article>";
 const server = createServer((_req, res) => res.writeHead(200, { "Content-Type": "text/html" }).end(article));
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const webpage = `http://127.0.0.1:${server.address().port}/`;
@@ -64,9 +64,11 @@ try {
   const manifestPath = path.join(browserExtension, "manifest.json");
   const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
   expect(manifest.name).toBe("Alder");
-  expect(await fs.readFile(path.join(browserExtension, manifest.action.default_icon))).toEqual(
-    await fs.readFile("frontend/public/branding/alder-icon.png"),
-  );
+  expect(Object.keys(manifest.action.default_icon)).toEqual(["16", "32"]);
+  for (const [size, filename] of Object.entries(manifest.icons)) {
+    const icon = await fs.readFile(path.join(browserExtension, filename));
+    expect([icon.readUInt32BE(16), icon.readUInt32BE(20)]).toEqual([Number(size), Number(size)]);
+  }
   manifest.host_permissions = ["http://127.0.0.1/*"];
   await fs.writeFile(manifestPath, JSON.stringify(manifest));
   const panelPath = path.join(browserExtension, "panel.js");
@@ -125,19 +127,32 @@ try {
   });
   const voiceId = process.env.ALDER_TEST_READER_VOICE || "default";
   await panel.locator("#voice").selectOption(voiceId);
-  await panel.locator("#speed").selectOption(".75");
+  const speed = panel.getByRole("spinbutton", { name: "Speed" });
+  await panel.getByRole("button", { name: "Increase speed by 0.05" }).click();
+  await expect(speed).toHaveValue("1.05");
+  await speed.press("ArrowDown");
+  await expect(speed).toHaveValue("1");
+  await speed.fill("0.73");
+  await speed.press("Enter");
+  expect(await panel.evaluate(async () => (await chrome.storage.local.get("speed")).speed)).toBe(0.73);
   await panel.getByRole("button", { name: "Read selection" }).click();
   await expect(panel.locator("#status")).toHaveText(/Reading…|Press Play/, { timeout: 120000 });
   if (await panel.getByRole("button", { name: "Play", exact: true }).isVisible())
     await panel.getByRole("button", { name: "Play", exact: true }).click();
   await expect.poll(() => web.evaluate(() => window.readerWords), { timeout: 20000 }).toContain("Read");
   const controls = web.getByRole("group", { name: "Read with Alder" });
+  for (const name of ["Pause", "Stop"]) {
+    const button = controls.getByRole("button", { name, exact: true });
+    await expect(button).toHaveText("");
+    await expect(button).toHaveAttribute("data-glyph", name.toLowerCase());
+  }
   const initialControls = await controls.boundingBox();
   expect(Math.abs(initialControls.x - opener.x)).toBeLessThan(2);
   expect(opener.y - (initialControls.y + initialControls.height)).toBeGreaterThan(0);
   expect(opener.y - (initialControls.y + initialControls.height)).toBeLessThan(8);
   await controls.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(panel.locator("#status")).toHaveText("Paused.");
+  await expect(controls.getByRole("button", { name: "Play", exact: true })).toHaveAttribute("data-glyph", "play");
   expect(await web.evaluate(() => CSS.highlights.get("alder-readable-text").size)).toBe(3);
   try {
     await controls.getByRole("button", { name: "Play", exact: true }).click({ timeout: 5000 });
@@ -178,6 +193,56 @@ try {
   await controls.getByRole("button", { name: "Stop", exact: true }).click();
   await expect.poll(() => web.evaluate(() => CSS.highlights.has("alder-current-word"))).toBe(false);
   console.log("Jumping to tinted text during playback and Stop passed through Chrome’s native connector.");
+
+  // Freeze two real compositor frames to verify that the travelling edge
+  // paints outside the word and remains attached to it during scrolling.
+  await web.evaluate(() => {
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector("p"));
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  });
+  await panel.evaluate(async (url) => {
+    const [tab] = await chrome.tabs.query({ url });
+    window.inkPort = chrome.tabs.connect(tab.id, { name: "alder-page-reader", frameId: 0 });
+    const passage = await new Promise(resolve => {
+      window.inkPort.onMessage.addListener(message => {
+        if (message.type === "text") resolve(message.passage);
+      });
+      window.inkPort.postMessage({ type: "selection" });
+    });
+    window.inkPort.postMessage({ type: "word", text: "Read", start: 0, end: 4, passage });
+    window.inkPort.postMessage({ type: "word", text: "this", start: 5, end: 9, passage });
+  }, webpage);
+  await web.waitForFunction(() => document.querySelector("[data-alder-reader-ink]")?.lastElementChild.getAnimations().length);
+  const marker = await web.evaluate(() => {
+    const layer = document.querySelector("[data-alder-reader-ink]");
+    const arrival = layer.lastElementChild.getAnimations()[0];
+    arrival.pause();
+    arrival.currentTime = 0;
+    for (const animation of layer.firstElementChild.getAnimations()) animation.cancel();
+    window.testArrival = arrival;
+    const range = [...CSS.highlights.get("alder-current-word")][0];
+    const rect = range.getBoundingClientRect();
+    return { x: Math.floor(rect.left - 2), y: Math.floor(rect.top + rect.height / 2) };
+  });
+  async function pixel(point) {
+    const bytes = await web.screenshot({ clip: { ...point, width: 1, height: 1 } });
+    return web.evaluate(async base64 => {
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
+      const context = new OffscreenCanvas(1, 1).getContext("2d");
+      context.drawImage(image, 0, 0);
+      return [...context.getImageData(0, 0, 1, 1).data];
+    }, bytes.toString("base64"));
+  }
+  expect(await pixel(marker)).toEqual([229, 197, 154, 255]);
+  await web.evaluate(() => scrollTo(0, 40));
+  await expect.poll(() => web.evaluate(() => document.querySelector("[data-alder-reader-ink]").style.translate)).toBe("0px -40px");
+  const scrolledMarker = { ...marker, y: marker.y - 40 };
+  expect(await pixel(scrolledMarker)).toEqual([229, 197, 154, 255]);
+  await web.evaluate(() => { window.testArrival.currentTime = window.testArrival.effect.getTiming().duration; });
+  expect(await pixel(scrolledMarker)).not.toEqual([229, 197, 154, 255]);
+  console.log("Chrome painted the shared ink handover at the correct spot before and after scrolling.");
 } finally {
   server.close();
   try {

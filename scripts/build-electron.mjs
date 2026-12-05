@@ -27,8 +27,7 @@ await Promise.all([
   }),
   ...(await readdir(chromeSource)).filter(name => !browserEntries.includes(name))
     .map(name => copyFile(`${chromeSource}/${name}`, `${chromeOutput}/${name}`)),
-  ...["alder-icon.png", "alder-logo-white.png"].map(name =>
-    copyFile(`frontend/public/branding/${name}`, `${chromeOutput}/${name}`)),
+  copyFile("frontend/public/branding/alder-logo-white.png", `${chromeOutput}/alder-logo-white.png`),
 ]);
 
 const { brandDesktop } = await import("./brand-desktop.mjs");

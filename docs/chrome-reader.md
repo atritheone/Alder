@@ -28,10 +28,10 @@ policies can restrict loading unpacked extensions or local connectors.
   clickable during playback, so you can jump to another passage. Press Escape
   to turn off click-to-read, and choose **Read from here** to turn it on again.
 - To read a specific passage, select it on the page and choose **Read selection**.
-- **Pause** and **Stop** appear above the first word of the passage and stay
-  anchored there as you read. **Pause** becomes **Play**, which resumes from the
-  same spot. The side panel also offers playback controls and speed. Turn off
-  **Follow on page** to keep the highlight and scroll yourself.
+- The pause and stop icons stay above the first word of the passage. The pause
+  icon becomes a play icon, which resumes from the same spot. The side panel
+  lets you change speed in 0.05× steps or enter a custom speed from 0.25× to 3×.
+  Turn off **Follow on page** to keep the highlight and scroll yourself.
   Closing the side panel ends the reading and removes the tints.
 
 The reader works on visible text in the main webpage. Chrome’s internal pages

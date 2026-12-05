@@ -7,12 +7,30 @@ const fromHere = byId("from-here"), selection = byId("selection"), pause = byId(
 const stopButton = byId("stop"), reconnect = byId("reconnect");
 const connection = byId("connection"), status = byId("status");
 const audio = new Audio();
+const slower = byId("slower"), faster = byId("faster");
+const minSpeed = 0.25, maxSpeed = 3, speedStep = 0.05;
+let playbackSpeed = 1;
 let native, page, pageTab, reading, serial = 0, sequence = 0, objectUrl;
 let lastWord, tick, voices = [];
 const pending = new Map();
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-const playingSpeed = () => Number(speed.value);
 const stopSignal = new Error("Reading ended.");
+
+function setSpeed(rate, save = true) {
+  if (Number.isFinite(rate) && rate >= minSpeed && rate <= maxSpeed) {
+    playbackSpeed = rate;
+    audio.playbackRate = rate;
+    if (save) void chrome.storage.local.set({ speed: rate });
+  }
+  speed.value = playbackSpeed;
+  slower.disabled = playbackSpeed <= minSpeed;
+  faster.disabled = playbackSpeed >= maxSpeed;
+}
+
+function stepSpeed(direction) {
+  const rate = Number((playbackSpeed + direction * speedStep).toFixed(10));
+  setSpeed(Math.min(maxSpeed, Math.max(minSpeed, rate)));
+}
 
 function send(op, fields = {}) {
   return new Promise((resolve, reject) => {
@@ -92,7 +110,7 @@ async function getAudio(session, chunk) {
 }
 function requestStatus(session, index) {
   return send("status", {
-    reading: session.id, index, playingIndex: session.index, speed: playingSpeed(),
+    reading: session.id, index, playingIndex: session.index, speed: playbackSpeed,
     mode: session.paused ? "paused" : audio.paused ? "buffering" : "playing",
   });
 }
@@ -102,7 +120,7 @@ async function getChunk(session, index, prime) {
     const result = await requestStatus(session, index);
     ensureCurrent(session);
     if (result.done) return null;
-    if (result.chunk && (!prime || session.system || result.complete || result.buffered >= 20 * playingSpeed()))
+    if (result.chunk && (!prime || session.system || result.complete || result.buffered >= 20 * playbackSpeed))
       return { ...result.chunk, pause: result.pause, audio: await getAudio(session, result.chunk) };
     await delay(index === session.index ? 280 : 650);
   }
@@ -116,7 +134,7 @@ async function play(session, chunk) {
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = URL.createObjectURL(chunk.audio);
   audio.src = objectUrl;
-  audio.playbackRate = playingSpeed();
+  audio.playbackRate = playbackSpeed;
   session.chunk = chunk;
   try {
     await audio.play();
@@ -183,7 +201,7 @@ async function readText({ text, truncated, passage }) {
       const nextChunk = await next;
       ensureCurrent(session);
       if (nextChunk.error) throw nextChunk.error;
-      await delay((chunk.pause || 0) * 1000 / playingSpeed());
+      await delay((chunk.pause || 0) * 1000 / playbackSpeed);
       chunk = nextChunk.chunk;
     }
     if (reading === session) stop(truncated ? "End of this passage. Click farther down to continue." : "Reading finished.");
@@ -286,7 +304,7 @@ async function connect() {
     const preferences = await chrome.storage.local.get(["voice", "speed", "follow"]);
     voice.replaceChildren(...voices.map(item => new Option(item.name, item.id)));
     if (voices.some(item => item.id === preferences.voice)) voice.value = preferences.voice;
-    if ([...speed.options].some(option => option.value === preferences.speed)) speed.value = preferences.speed;
+    setSpeed(Number(preferences.speed), false);
     follow.checked = preferences.follow !== false;
     connection.textContent = `Alder connected · ${{ win32: "Windows", darwin: "macOS", linux: "Linux" }[platform] || platform}`;
     voice.disabled = fromHere.disabled = selection.disabled = !voices.length;
@@ -307,9 +325,14 @@ voice.addEventListener("change", () => {
   stop();
   void chrome.storage.local.set({ voice: voice.value });
 });
-speed.addEventListener("change", () => {
-  audio.playbackRate = playingSpeed();
-  void chrome.storage.local.set({ speed: speed.value });
+slower.addEventListener("click", () => stepSpeed(-1));
+faster.addEventListener("click", () => stepSpeed(1));
+speed.addEventListener("change", () => setSpeed(speed.valueAsNumber));
+speed.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") setSpeed(speed.valueAsNumber);
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  event.preventDefault();
+  stepSpeed(event.key === "ArrowUp" ? 1 : -1);
 });
 follow.addEventListener("change", () => void chrome.storage.local.set({ follow: follow.checked }));
 async function togglePlayback() {

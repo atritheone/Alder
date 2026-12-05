@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Alder</title>
-    <link rel="icon" href="alder-icon.png">
+    <link rel="icon" href="alder-icon-32.png">
     <link rel="stylesheet" href="panel.css">
   </head>
   <body>
@@ -23,13 +23,13 @@
       <div class="controls">
         <button id="pause" hidden>Pause</button>
         <button id="stop" hidden>Stop</button>
-        <label>Speed
-          <select id="speed">
-            <option value=".75">0.75×</option><option value="1" selected>1×</option>
-            <option value="1.25">1.25×</option><option value="1.5">1.5×</option>
-            <option value="1.75">1.75×</option><option value="2">2×</option>
-          </select>
-        </label>
+        <div class="speed-control">
+          <label for="speed">Speed</label>
+          <button id="slower" type="button" aria-label="Decrease speed by 0.05" title="Decrease speed by 0.05">−</button>
+          <input id="speed" type="number" min="0.25" max="3" step="any" value="1" inputmode="decimal">
+          <span aria-hidden="true">×</span>
+          <button id="faster" type="button" aria-label="Increase speed by 0.05" title="Increase speed by 0.05">+</button>
+        </div>
       </div>
       <label class="follow"><input id="follow" type="checkbox" checked> Follow on page</label>
       <p id="status" role="status">Choose how to start reading.</p>
